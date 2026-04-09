@@ -3,26 +3,30 @@ package com.echonav.data.model
 /**
  * EchoNav operating modes.
  *
- * - EXPLORE: Announces all detected objects — broad awareness for open environments.
- * - FOCUS:   Only announces the closest (largest) object — useful in crowds or narrow paths.
- * - SILENT:  Camera still runs (for future vibration-only feature), but TTS is suppressed.
+ * - NAVIGATE:   Full guidance — voice + haptic for safe walking (default).
+ * - EXPLORE:    Announces more objects with optional names — for exploring spaces.
+ * - SILENT:     Haptic-only feedback — vibrations guide the user without voice.
+ * - ULTRA_LITE: Lower FPS, lower resolution, minimal speech — battery saver.
  */
 enum class AppMode {
+    NAVIGATE,
     EXPLORE,
-    FOCUS,
-    SILENT;
+    SILENT,
+    ULTRA_LITE;
 
-    /** Returns the next mode in a cycle: EXPLORE → FOCUS → SILENT → EXPLORE */
+    /** Returns the next mode in a cycle */
     fun next(): AppMode = when (this) {
-        EXPLORE -> FOCUS
-        FOCUS   -> SILENT
-        SILENT  -> EXPLORE
+        NAVIGATE   -> EXPLORE
+        EXPLORE    -> SILENT
+        SILENT     -> ULTRA_LITE
+        ULTRA_LITE -> NAVIGATE
     }
 
     /** Human-readable announcement for TTS */
     fun announcement(): String = when (this) {
-        EXPLORE -> "Explore mode. All objects will be announced."
-        FOCUS   -> "Focus mode. Closest object only."
-        SILENT  -> "Silent mode. Haptic feedback only."
+        NAVIGATE   -> "Navigation mode. Safe walking guidance."
+        EXPLORE    -> "Explore mode. Object details included."
+        SILENT     -> "Silent mode. Haptic feedback only."
+        ULTRA_LITE -> "Ultra lite mode. Battery saver active."
     }
 }

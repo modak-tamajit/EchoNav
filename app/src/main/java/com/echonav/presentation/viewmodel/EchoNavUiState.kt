@@ -19,7 +19,7 @@ import com.echonav.data.model.DetectedObject
  */
 data class EchoNavUiState(
     val isDetecting: Boolean          = false,
-    val currentMode: AppMode          = AppMode.EXPLORE,
+    val currentMode: AppMode          = AppMode.NAVIGATE,
     val detectedObjects: List<DetectedObject> = emptyList(),
     val lastAnnouncement: String      = "",
     val isModelReady: Boolean         = false,

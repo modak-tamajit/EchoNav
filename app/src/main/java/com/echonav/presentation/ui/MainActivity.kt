@@ -30,10 +30,8 @@ import com.echonav.presentation.viewmodel.EchoNavViewModel
  */
 class MainActivity : ComponentActivity() {
 
-    // ViewModel scoped to this Activity's lifecycle
     private val viewModel: EchoNavViewModel by viewModels()
 
-    // Permission launcher using the modern Activity Result API
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -47,7 +45,6 @@ class MainActivity : ComponentActivity() {
         // Keep screen on — users can't tap to wake if they can't see the screen
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        // Check permission state immediately (it may already be granted)
         checkCameraPermission()
 
         setContent {
@@ -59,10 +56,8 @@ class MainActivity : ComponentActivity() {
                     val state by viewModel.uiState.collectAsState()
 
                     if (state.hasCameraPermission) {
-                        // Main navigation screen
                         EchoNavScreen(viewModel = viewModel)
                     } else {
-                        // Ask for camera permission before showing camera UI
                         PermissionScreen(
                             onRequestPermission = { requestCameraAndNotificationPermissions() }
                         )
@@ -72,27 +67,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Checks if permission is already granted. If yes, notifies ViewModel immediately.
-     */
     private fun checkCameraPermission() {
         val alreadyGranted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.CAMERA
+            this, Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
 
         if (alreadyGranted) {
             viewModel.onCameraPermissionResult(true)
         } else {
-            // Not granted yet — wait for user to tap the button on PermissionScreen
             viewModel.onCameraPermissionResult(false)
         }
     }
 
-    /**
-     * Fires the system permission dialog for Camera and Notifications.
-     * Called from PermissionScreen's button.
-     */
     private fun requestCameraAndNotificationPermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

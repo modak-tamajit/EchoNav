@@ -17,8 +17,8 @@ import com.echonav.data.model.DetectedObject
 class FeedbackFilterUseCase {
 
     companion object {
-        // How long to suppress repeat announcements of the same label
-        private const val COOLDOWN_MS = 3_000L
+        // 4-second cooldown per the spec — prevents TTS repetition spam
+        private const val COOLDOWN_MS = 4_000L
 
         // A label is "new" if it hasn't been seen within this window
         private const val FORGET_WINDOW_MS = 10_000L
@@ -43,17 +43,18 @@ class FeedbackFilterUseCase {
             // Never seen before → always announce
             previous == null -> true
 
-            // Within cooldown → suppress (prevents spam)
-            now - previous.timestamp < COOLDOWN_MS -> false
-
-            // Distance changed significantly → re-announce (approaching hazard)
+            // Distance changed significantly → always re-announce (approaching hazard)
+            // This MUST come before the cooldown check so escalating dangers break through
             previous.distanceCategory != distance -> true
+
+            // Within cooldown AND same distance → suppress (prevents spam)
+            now - previous.timestamp < COOLDOWN_MS -> false
 
             // Object was "forgotten" (hasn't been visible recently) → re-announce
             now - previous.timestamp > FORGET_WINDOW_MS -> true
 
-            // Same distance, within cooldown window → suppress
-            else -> false
+            // Same distance, cooldown expired → announce
+            else -> true
         }
 
         if (shouldAnnounce) {

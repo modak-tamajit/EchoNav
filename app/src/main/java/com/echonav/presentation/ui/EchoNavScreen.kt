@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.echonav.BuildConfig
 import com.echonav.data.model.AppMode
 import com.echonav.presentation.viewmodel.EchoNavViewModel
 
@@ -147,12 +148,15 @@ fun EchoNavScreen(viewModel: EchoNavViewModel) {
         // ── Bottom Debug Bar ───────────────────────────────────────────────
         // Shows last announcement and inference time — useful during testing.
         // In a release build you could hide this behind a BuildConfig.DEBUG check.
-        DebugBar(
-            lastAnnouncement = state.lastAnnouncement,
-            inferenceTimeMs  = state.inferenceTimeMs,
-            objectCount      = state.detectedObjects.size,
-            modifier         = Modifier.align(Alignment.BottomCenter)
-        )
+        // Debug bar — visible in debug builds only
+        if (BuildConfig.DEBUG) {
+            DebugBar(
+                lastAnnouncement = state.lastAnnouncement,
+                inferenceTimeMs  = state.inferenceTimeMs,
+                objectCount      = state.detectedObjects.size,
+                modifier         = Modifier.align(Alignment.BottomCenter)
+            )
+        }
     }
 }
 
@@ -162,9 +166,10 @@ fun EchoNavScreen(viewModel: EchoNavViewModel) {
 @Composable
 fun ModeIndicator(mode: AppMode, modifier: Modifier = Modifier) {
     val (color, label) = when (mode) {
-        AppMode.EXPLORE -> Pair(Color(0xFF00E5FF), "EXPLORE")
-        AppMode.FOCUS   -> Pair(Color(0xFFFFD740), "FOCUS")
-        AppMode.SILENT  -> Pair(Color(0xFF78909C), "SILENT")
+        AppMode.NAVIGATE   -> Pair(Color(0xFF00E676), "NAVIGATE")
+        AppMode.EXPLORE    -> Pair(Color(0xFF00E5FF), "EXPLORE")
+        AppMode.SILENT     -> Pair(Color(0xFF78909C), "SILENT")
+        AppMode.ULTRA_LITE -> Pair(Color(0xFFFFD740), "ULTRA LITE")
     }
 
     Surface(

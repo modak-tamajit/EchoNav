@@ -6,7 +6,6 @@ import android.graphics.RectF
 import android.util.Log
 import com.echonav.data.model.DetectedObject
 import com.echonav.data.model.DetectionResult
-import org.tensorflow.lite.support.common.FileUtil
 import org.tensorflow.lite.support.image.ImageProcessor
 import org.tensorflow.lite.support.image.TensorImage
 import org.tensorflow.lite.support.image.ops.ResizeOp
@@ -21,24 +20,22 @@ import org.tensorflow.lite.task.vision.detector.ObjectDetector
  * ViewModel state, TTS, or vibration. It simply accepts a Bitmap and returns
  * a DetectionResult. The ViewModel orchestrates the rest.
  *
- * Model: mobilenet_v1_1.0_224_quant.tflite (or EfficientDet-Lite0)
- * Both models are bundled in the assets/ folder.
+ * Model: EfficientDet Lite0 INT8 (quantized, 320×320 input)
+ * Bundled in the assets/ folder.
  *
  * PERFORMANCE:
- * - NNAPI acceleration is attempted first (Android neural network hardware).
- * - Falls back to CPU if unavailable.
- * - Input resolution kept at 300×300 — sufficient for navigation, fast enough
- *   for real-time (typically 50–120ms per frame on mid-range hardware).
+ * - CPU with 4 threads (NNAPI fallback removed — unreliable on many devices).
+ * - Input resolution 320×320 — matches model native size exactly.
+ * - INT8 quantized — no normalization needed, faster inference.
+ * - Typically 30–80ms per frame on mid-range hardware.
  */
 class ObjectDetectorRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "ObjectDetectorRepo"
 
-        // TFLite model filename in assets/
-        private const val MODEL_FILE = "efficientdet_lite2.tflite"
-        // Labels filename in assets/
-        private const val LABELS_FILE = "coco_labels.txt"
+        // TFLite model filename in assets/ — EfficientDet Lite0 INT8
+        private const val MODEL_FILE = "efficientdet_lite0.tflite"
 
         // Only objects in this set are voiced/haptic — reduces noise
         private val ALLOWED_LABELS = setOf(
@@ -48,26 +45,31 @@ class ObjectDetectorRepository(private val context: Context) {
             "bottle", "cup", "obstacle", "wall", "stairs", "step"
         )
 
-        // Minimum confidence to consider a detection valid (increased for higher precision)
-        private const val MIN_CONFIDENCE = 0.45f
+        // Minimum confidence to consider a detection valid
+        private const val MIN_CONFIDENCE = 0.35f
 
         // Maximum number of concurrent detections to process
-        private const val MAX_RESULTS = 5
+        private const val MAX_RESULTS = 10
 
-        // Model input size
-        private const val INPUT_SIZE = 300
+        // Model input size — must match the .tflite model exactly
+        private const val INPUT_SIZE = 320
     }
 
     private var objectDetector: ObjectDetector? = null
+
+    // Pre-built image processor — reused across frames (zero allocation)
     private val imageProcessor: ImageProcessor by lazy {
         ImageProcessor.Builder()
             .add(ResizeOp(INPUT_SIZE, INPUT_SIZE, ResizeOp.ResizeMethod.BILINEAR))
             .build()
     }
 
+    // Pre-allocated TensorImage — reused to avoid GC pressure in hot path
+    private var reusableTensorImage: TensorImage? = null
+
     /**
      * Initializes the TFLite ObjectDetector.
-     * Call this once from ViewModel.init() — not on the main thread.
+     * Call this once from Service init — not on the main thread.
      *
      * @return true if initialization succeeded, false on error.
      */
@@ -78,9 +80,7 @@ class ObjectDetectorRepository(private val context: Context) {
                 .setMaxResults(MAX_RESULTS)
                 .setBaseOptions(
                     BaseOptions.builder()
-                        // Try NNAPI (neural network hardware acceleration)
-                        // Falls back to CPU automatically if unavailable
-                        .useNnapi()
+                        .setNumThreads(4) // 4 CPU threads for throughput
                         .build()
                 )
                 .build()
@@ -91,40 +91,13 @@ class ObjectDetectorRepository(private val context: Context) {
                 options
             )
 
-            Log.i(TAG, "ObjectDetector initialized successfully")
+            // Pre-allocate reusable TensorImage
+            reusableTensorImage = TensorImage()
+
+            Log.i(TAG, "ObjectDetector initialized (EfficientDet Lite0 INT8, ${INPUT_SIZE}x${INPUT_SIZE})")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize ObjectDetector: ${e.message}")
-            // Try CPU-only fallback
-            initializeCpuFallback()
-        }
-    }
-
-    /**
-     * CPU-only fallback if NNAPI is unavailable on this device.
-     */
-    private fun initializeCpuFallback(): Boolean {
-        return try {
-            val options = ObjectDetector.ObjectDetectorOptions.builder()
-                .setScoreThreshold(MIN_CONFIDENCE)
-                .setMaxResults(MAX_RESULTS)
-                .setBaseOptions(
-                    BaseOptions.builder()
-                        .setNumThreads(4) // Use 4 CPU threads for better throughput
-                        .build()
-                )
-                .build()
-
-            objectDetector = ObjectDetector.createFromFileAndOptions(
-                context,
-                MODEL_FILE,
-                options
-            )
-
-            Log.i(TAG, "ObjectDetector initialized with CPU fallback")
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "CPU fallback initialization also failed: ${e.message}")
             false
         }
     }
@@ -132,10 +105,10 @@ class ObjectDetectorRepository(private val context: Context) {
     /**
      * Runs inference on a camera Bitmap.
      *
-     * This function is designed to be called on a background thread (via ViewModel
-     * and CameraX's Analyzer dispatcher). Never call on the main thread.
+     * This function is designed to be called on a background thread (via
+     * the Service's analysis executor). Never call on the main thread.
      *
-     * @param bitmap Camera preview frame. Will be resized internally.
+     * @param bitmap Camera preview frame. Will be resized internally to INPUT_SIZE.
      * @return DetectionResult containing filtered, mapped detections.
      */
     fun detect(bitmap: Bitmap): DetectionResult {
@@ -143,12 +116,14 @@ class ObjectDetectorRepository(private val context: Context) {
 
         val startTime = System.currentTimeMillis()
 
-        // Wrap bitmap in TensorImage (no copy if already the right format)
-        val tensorImage = imageProcessor.process(TensorImage.fromBitmap(bitmap))
+        // Reuse TensorImage to avoid allocation per frame
+        val tensorImage = reusableTensorImage ?: TensorImage()
+        tensorImage.load(bitmap)
+        val processed = imageProcessor.process(tensorImage)
 
         // Run inference
         val rawResults: List<Detection> = try {
-            detector.detect(tensorImage)
+            detector.detect(processed)
         } catch (e: Exception) {
             Log.w(TAG, "Inference error: ${e.message}")
             emptyList()
@@ -169,17 +144,11 @@ class ObjectDetectorRepository(private val context: Context) {
                 // Normalize to [0..1] for resolution-independent logic downstream.
                 val box = detection.boundingBox
                 val normalizedBox = RectF(
-                    box.left   / INPUT_SIZE.toFloat(),
-                    box.top    / INPUT_SIZE.toFloat(),
-                    box.right  / INPUT_SIZE.toFloat(),
-                    box.bottom / INPUT_SIZE.toFloat()
+                    (box.left   / INPUT_SIZE.toFloat()).coerceIn(0f, 1f),
+                    (box.top    / INPUT_SIZE.toFloat()).coerceIn(0f, 1f),
+                    (box.right  / INPUT_SIZE.toFloat()).coerceIn(0f, 1f),
+                    (box.bottom / INPUT_SIZE.toFloat()).coerceIn(0f, 1f)
                 )
-
-                // Clamp to [0,1] to handle edge cases
-                normalizedBox.left   = normalizedBox.left.coerceIn(0f, 1f)
-                normalizedBox.top    = normalizedBox.top.coerceIn(0f, 1f)
-                normalizedBox.right  = normalizedBox.right.coerceIn(0f, 1f)
-                normalizedBox.bottom = normalizedBox.bottom.coerceIn(0f, 1f)
 
                 DetectedObject(
                     label      = formatLabel(label),
@@ -204,7 +173,15 @@ class ObjectDetectorRepository(private val context: Context) {
         raw.contains("door") -> "door"
         raw.contains("car") -> "car"
         raw.contains("bicycle") || raw.contains("bike") -> "bicycle"
+        raw.contains("motorcycle") -> "motorcycle"
+        raw.contains("bus") -> "bus"
+        raw.contains("truck") -> "truck"
         raw.contains("stairs") || raw.contains("step") -> "stairs"
+        raw.contains("toilet") -> "toilet"
+        raw.contains("sink") -> "sink"
+        raw.contains("bed") -> "bed"
+        raw.contains("bottle") -> "bottle"
+        raw.contains("cup") -> "cup"
         else -> raw
     }
 
@@ -215,6 +192,7 @@ class ObjectDetectorRepository(private val context: Context) {
     fun close() {
         objectDetector?.close()
         objectDetector = null
+        reusableTensorImage = null
         Log.i(TAG, "ObjectDetector closed")
     }
 }

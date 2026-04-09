@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -58,6 +59,10 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun attachSurfaceProvider(provider: androidx.camera.core.Preview.SurfaceProvider?) {
+        echoNavService?.surfaceProvider = provider
+    }
+
     fun onCameraPermissionResult(granted: Boolean) {
         // We use a slight delay or cache this if service isn't bound yet.
         // For simplicity, update directly. If it fails, standard state handles it.
@@ -74,4 +79,6 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
     fun onLongPress() {
         echoNavService?.switchMode()
     }
+
+    fun analyzeFrame(bitmap: Bitmap) {}
 }
