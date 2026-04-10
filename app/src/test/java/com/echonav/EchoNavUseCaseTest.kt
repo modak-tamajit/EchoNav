@@ -89,17 +89,24 @@ class EchoNavUseCaseTest {
     }
 
     @Test
-    fun `distance - medium bbox is nearby`() {
-        // 0.3 * 0.3 = 0.09 area — above 0.08 threshold
-        val obj = makeObject("chair", cx = 0.5f, width = 0.3f, height = 0.3f)
-        assertEquals("nearby", distanceUseCase.execute(obj))
+    fun `distance - medium bbox is 1 step away`() {
+        // 0.38 * 0.38 = ~0.144 area — above THRESHOLD_ONE_STEP (0.12) but below VERY_CLOSE (0.25)
+        val obj = makeObject("chair", cx = 0.5f, width = 0.38f, height = 0.38f)
+        assertEquals("1 step away", distanceUseCase.execute(obj))
     }
 
     @Test
-    fun `distance - small bbox is ahead`() {
-        // 0.1 * 0.1 = 0.01 area — below 0.08 threshold
+    fun `distance - smallish bbox is 2 to 3 steps ahead`() {
+        // 0.22 * 0.22 = ~0.048 area — above THRESHOLD_FEW_STEPS (0.04) but below ONE_STEP (0.12)
+        val obj = makeObject("chair", cx = 0.5f, width = 0.22f, height = 0.22f)
+        assertEquals("2 to 3 steps ahead", distanceUseCase.execute(obj))
+    }
+
+    @Test
+    fun `distance - small bbox is far ahead`() {
+        // 0.1 * 0.1 = 0.01 area — below THRESHOLD_FEW_STEPS (0.04)
         val obj = makeObject("door", cx = 0.5f, width = 0.1f, height = 0.1f)
-        assertEquals("ahead", distanceUseCase.execute(obj))
+        assertEquals("far ahead", distanceUseCase.execute(obj))
     }
 
     @Test
@@ -109,8 +116,9 @@ class EchoNavUseCaseTest {
     }
 
     @Test
-    fun `isDanger returns false for nearby objects`() {
-        val obj = makeObject("person", cx = 0.5f, width = 0.3f, height = 0.3f)
+    fun `isDanger returns false for objects that are 1 step away`() {
+        // 0.38 * 0.38 ≈ 0.144 — above ONE_STEP but below VERY_CLOSE
+        val obj = makeObject("person", cx = 0.5f, width = 0.38f, height = 0.38f)
         assertFalse(distanceUseCase.isDanger(obj))
     }
 
@@ -126,22 +134,22 @@ class EchoNavUseCaseTest {
     @Test
     fun `filter - new object should announce`() {
         val obj = makeObject("person", cx = 0.5f)
-        assertTrue(feedbackFilter.shouldAnnounce(obj, "nearby"))
+        assertTrue(feedbackFilter.shouldAnnounce(obj, "2 to 3 steps ahead"))
     }
 
     @Test
     fun `filter - same object same distance within cooldown should suppress`() {
         val obj = makeObject("person", cx = 0.5f)
-        feedbackFilter.shouldAnnounce(obj, "nearby")          // first → true
-        val second = feedbackFilter.shouldAnnounce(obj, "nearby") // within cooldown → false
+        feedbackFilter.shouldAnnounce(obj, "2 to 3 steps ahead")          // first → true
+        val second = feedbackFilter.shouldAnnounce(obj, "2 to 3 steps ahead") // within cooldown → false
         assertFalse(second)
     }
 
     @Test
     fun `filter - same object different distance should announce despite cooldown`() {
         val obj = makeObject("person", cx = 0.5f)
-        feedbackFilter.shouldAnnounce(obj, "ahead")           // first pass
-        val changed = feedbackFilter.shouldAnnounce(obj, "very close") // distance changed
+        feedbackFilter.shouldAnnounce(obj, "far ahead")           // first pass
+        val changed = feedbackFilter.shouldAnnounce(obj, "very close") // distance escalated
         assertTrue(changed)
     }
 
@@ -150,18 +158,18 @@ class EchoNavUseCaseTest {
         val person = makeObject("person", cx = 0.5f)
         val chair  = makeObject("chair",  cx = 0.3f)
 
-        feedbackFilter.shouldAnnounce(person, "nearby")  // person: announced
+        feedbackFilter.shouldAnnounce(person, "1 step away")  // person: announced
         // chair hasn't been seen — should announce
-        assertTrue(feedbackFilter.shouldAnnounce(chair, "ahead"))
+        assertTrue(feedbackFilter.shouldAnnounce(chair, "far ahead"))
     }
 
     @Test
     fun `filter - reset clears all state`() {
         val obj = makeObject("person", cx = 0.5f)
-        feedbackFilter.shouldAnnounce(obj, "nearby")  // first
+        feedbackFilter.shouldAnnounce(obj, "1 step away")  // first
         feedbackFilter.reset()
         // After reset, should be treated as new
-        assertTrue(feedbackFilter.shouldAnnounce(obj, "nearby"))
+        assertTrue(feedbackFilter.shouldAnnounce(obj, "1 step away"))
     }
 
     // ── BuildAnnouncementUseCase ──────────────────────────────────────────
@@ -173,57 +181,65 @@ class EchoNavUseCaseTest {
         // Large bbox — very close + centered
         val obj = makeObject("person", cx = 0.5f, width = 0.6f, height = 0.6f)
         val result = buildAnnouncement.execute(obj)
-        assertTrue(result.contains("Person"))
-        assertTrue(result.contains("ahead"))
-        assertTrue(result.contains("very close"))
-        assertTrue(result.contains("Caution"))
+        assertTrue("Expected 'person' in: $result", result.contains("person"))
+        assertTrue("Expected 'ahead' in: $result", result.contains("ahead"))
+        assertTrue("Expected 'very close' in: $result", result.contains("very close"))
+        assertTrue("Expected 'careful' in: $result", result.contains("careful"))
     }
 
     @Test
     fun `announcement - nearby chair on left is correct`() {
-        val obj = makeObject("chair", cx = 0.2f, width = 0.3f, height = 0.3f)
+        // 0.38*0.38=0.144 area = 1 step away
+        val obj = makeObject("chair", cx = 0.2f, width = 0.38f, height = 0.38f)
         val result = buildAnnouncement.execute(obj)
-        assertTrue(result.contains("Chair"))
-        assertTrue(result.contains("on your left"))
-        assertFalse(result.contains("Caution"))
+        assertTrue("Expected 'chair' in: $result", result.contains("chair"))
+        assertTrue("Expected 'on your left' in: $result", result.contains("on your left"))
+        assertFalse("Expected no 'careful' in: $result", result.contains("careful"))
     }
 
     @Test
     fun `announcement - distant door ahead has no caution`() {
+        // 0.05*0.1=0.005 area = far ahead
         val obj = makeObject("door", cx = 0.5f, width = 0.05f, height = 0.1f)
         val result = buildAnnouncement.execute(obj)
-        assertTrue(result.contains("Door"))
-        assertFalse(result.contains("Caution"))
+        assertTrue("Expected 'door' in: $result", result.contains("door"))
+        assertFalse("Expected no 'careful' in: $result", result.contains("careful"))
     }
 
     @Test
     fun `announcement - car on right nearby`() {
-        val obj = makeObject("car", cx = 0.75f, width = 0.3f, height = 0.3f)
+        // 0.38*0.38 area = 1 step away
+        val obj = makeObject("car", cx = 0.75f, width = 0.38f, height = 0.38f)
         val result = buildAnnouncement.execute(obj)
-        assertTrue(result.contains("Car"))
-        assertTrue(result.contains("on your right"))
+        assertTrue("Expected 'car' in: $result", result.contains("car"))
+        assertTrue("Expected 'on your right' in: $result", result.contains("on your right"))
     }
 
     // ── AppMode ───────────────────────────────────────────────────────────
 
     @Test
-    fun `mode cycle - Explore next is Focus`() {
-        assertEquals(AppMode.FOCUS, AppMode.EXPLORE.next())
+    fun `mode cycle - NAVIGATE next is EXPLORE`() {
+        assertEquals(AppMode.EXPLORE, AppMode.NAVIGATE.next())
     }
 
     @Test
-    fun `mode cycle - Focus next is Silent`() {
-        assertEquals(AppMode.SILENT, AppMode.FOCUS.next())
+    fun `mode cycle - EXPLORE next is SILENT`() {
+        assertEquals(AppMode.SILENT, AppMode.EXPLORE.next())
     }
 
     @Test
-    fun `mode cycle - Silent next wraps to Explore`() {
-        assertEquals(AppMode.EXPLORE, AppMode.SILENT.next())
+    fun `mode cycle - SILENT next is ULTRA_LITE`() {
+        assertEquals(AppMode.ULTRA_LITE, AppMode.SILENT.next())
+    }
+
+    @Test
+    fun `mode cycle - ULTRA_LITE wraps back to NAVIGATE`() {
+        assertEquals(AppMode.NAVIGATE, AppMode.ULTRA_LITE.next())
     }
 
     @Test
     fun `mode announcements are non-empty`() {
-        AppMode.values().forEach { mode ->
+        AppMode.entries.forEach { mode ->
             assertTrue(
                 "Mode ${mode.name} has empty announcement",
                 mode.announcement().isNotEmpty()

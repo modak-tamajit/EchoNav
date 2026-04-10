@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -106,10 +107,10 @@ class EchoNavService : LifecycleService() {
     // ── CameraX ────────────────────────────────────────────────────────────
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
-    private var previewUseCase: androidx.camera.core.Preview? = null
+    private var previewUseCase: Preview? = null
 
     /** Exposed so CameraPreviewView can attach its SurfaceProvider without a separate bind */
-    @Volatile var surfaceProvider: androidx.camera.core.Preview.SurfaceProvider? = null
+    @Volatile var surfaceProvider: Preview.SurfaceProvider? = null
         set(value) {
             field = value
             previewUseCase?.setSurfaceProvider(value)
@@ -245,7 +246,7 @@ class EchoNavService : LifecycleService() {
 
             // ── Preview use case ───────────────────────────────────
             // Built here so Service owns it; CameraPreviewView attaches via surfaceProvider
-            previewUseCase = androidx.camera.core.Preview.Builder().build().also { preview ->
+            previewUseCase = Preview.Builder().build().also { preview ->
                 preview.setSurfaceProvider(surfaceProvider)
             }
 

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.os.IBinder
+import androidx.camera.core.Preview
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -59,7 +60,7 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun attachSurfaceProvider(provider: androidx.camera.core.Preview.SurfaceProvider?) {
+    fun attachSurfaceProvider(provider: Preview.SurfaceProvider?) {
         echoNavService?.surfaceProvider = provider
     }
 

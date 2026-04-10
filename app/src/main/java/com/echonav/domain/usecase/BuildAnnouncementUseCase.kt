@@ -29,9 +29,10 @@ class BuildAnnouncementUseCase(
 
         // Build concise natural-language sentence
         val base = when (distance) {
-            "very close" -> "There is a $labelStr very close $direction."
-            "nearby"     -> "There is a $labelStr nearby $direction."
-            else         -> "There is a $labelStr $direction."
+            "very close"         -> "There is a $labelStr very close $direction."
+            "1 step away"        -> "There is a $labelStr one step ahead $direction."
+            "2 to 3 steps ahead" -> "There is a $labelStr a few steps ahead $direction."
+            else                 -> "There is a $labelStr $direction."
         }
 
         // Append urgency suffix for immediate hazards
