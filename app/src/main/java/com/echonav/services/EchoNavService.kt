@@ -30,6 +30,8 @@ import com.echonav.domain.usecase.RiskAssessment
 import com.echonav.domain.usecase.TemporalFilter
 import com.echonav.presentation.ui.MainActivity
 import com.echonav.presentation.viewmodel.EchoNavUiState
+import com.echonav.utils.rotated
+import com.echonav.utils.toArgbBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -150,29 +152,77 @@ class EchoNavService : LifecycleService() {
 
     private fun initializeServices() {
         lifecycleScope.launch(Dispatchers.IO) {
+            // Initialize TTS first so we can speak immediately
             val ttsReady = speechService.initialize()
-            val modelReady = repository.initialize()
 
+            // Tell the user something is happening right away —
+            // don't make them sit in silence while the model loads
+            if (ttsReady) {
+                speechService.speak("EchoNav loading. Please wait.", interrupt = false)
+            }
+
+            val modelReady = repository.initialize()
             _uiState.update { it.copy(isModelReady = modelReady) }
 
-            if (ttsReady && modelReady) {
-                speechService.speak(
+            // Start preview-only camera binding so the viewfinder is live from the start
+            withContext(Dispatchers.Main) {
+                startPreviewOnly()
+            }
+
+            when {
+                ttsReady && modelReady -> speechService.speak(
                     "EchoNav ready. Tap anywhere to start navigation.",
-                    interrupt = false
+                    interrupt = true
                 )
-            } else if (ttsReady) {
-                speechService.speak(
-                    "Initialization failed. Please restart the app.",
-                    interrupt = false
+                ttsReady && !modelReady -> speechService.speak(
+                    "Model failed to load. Please check the app installation and restart.",
+                    interrupt = true
                 )
+                // TTS itself failed — nothing we can do audibly; the UI will show the error state
             }
         }
+    }
+
+    /** Binds only the Preview use case so the viewfinder shows before detection starts. */
+    private fun startPreviewOnly() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                cameraProvider = future.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(surfaceProvider)
+                }
+                previewUseCase = preview
+                cameraProvider?.unbindAll()
+                cameraProvider?.bindToLifecycle(
+                    this, CameraSelector.DEFAULT_BACK_CAMERA, preview
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Preview-only bind failed: ${e.message}")
+            }
+        }, ContextCompat.getMainExecutor(this))
     }
 
     fun setCameraPermissionGranted(granted: Boolean) {
         _uiState.update { it.copy(hasCameraPermission = granted) }
         if (!granted) {
             speechService.speak("Camera permission is required for navigation.", interrupt = true)
+        }
+    }
+
+    /**
+     * Called when the notification permission result is known.
+     * On API 33+, if denied the OS may kill this foreground service since it cannot
+     * post the required notification. We warn the user audibly so they know to fix it.
+     */
+    fun setNotificationPermissionGranted(granted: Boolean) {
+        _uiState.update { it.copy(hasNotificationPermission = granted) }
+        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            speechService.speak(
+                "Notification permission denied. The app may stop working in the background. " +
+                "Please grant notification permission in Settings.",
+                interrupt = false
+            )
         }
     }
 
@@ -246,9 +296,10 @@ class EchoNavService : LifecycleService() {
 
             // ── Preview use case ───────────────────────────────────
             // Built here so Service owns it; CameraPreviewView attaches via surfaceProvider
-            previewUseCase = Preview.Builder().build().also { preview ->
-                preview.setSurfaceProvider(surfaceProvider)
+            val preview = Preview.Builder().build().also { p ->
+                p.setSurfaceProvider(surfaceProvider)
             }
+            previewUseCase = preview
 
             // ── ImageAnalysis use case ────────────────────────────
             val imageAnalysis = ImageAnalysis.Builder()
@@ -271,8 +322,8 @@ class EchoNavService : LifecycleService() {
                             }
                             lastFrameTimestamp = now
 
-                            val bitmap = com.echonav.utils.toArgbBitmap(image).let { bmp ->
-                                com.echonav.utils.rotated(bmp, image.imageInfo.rotationDegrees.toFloat())
+                            val bitmap = with(image) {
+                                toArgbBitmap().rotated(imageInfo.rotationDegrees.toFloat())
                             }
 
                             lifecycleScope.launch(Dispatchers.Default) {
@@ -292,7 +343,7 @@ class EchoNavService : LifecycleService() {
                 cameraProvider?.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
-                    previewUseCase!!,
+                    preview,
                     imageAnalysis
                 )
             } catch (e: Exception) {

@@ -37,6 +37,14 @@ class MainActivity : ComponentActivity() {
     ) { permissions ->
         val cameraGranted = permissions[Manifest.permission.CAMERA] ?: false
         viewModel.onCameraPermissionResult(cameraGranted)
+
+        // Notification permission is only required on API 33+.
+        // If denied, the service can still run but the OS may kill it since it
+        // can't post the required foreground service notification. Warn the user.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val notifGranted = permissions[Manifest.permission.POST_NOTIFICATIONS] ?: false
+            viewModel.onNotificationPermissionResult(notifGranted)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,7 +53,7 @@ class MainActivity : ComponentActivity() {
         // Keep screen on — users can't tap to wake if they can't see the screen
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        checkCameraPermission()
+        checkPermissions()
 
         setContent {
             EchoNavTheme {
@@ -59,7 +67,7 @@ class MainActivity : ComponentActivity() {
                         EchoNavScreen(viewModel = viewModel)
                     } else {
                         PermissionScreen(
-                            onRequestPermission = { requestCameraAndNotificationPermissions() }
+                            onRequestPermission = { requestPermissions() }
                         )
                     }
                 }
@@ -67,19 +75,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkCameraPermission() {
-        val alreadyGranted = ContextCompat.checkSelfPermission(
+    private fun checkPermissions() {
+        val cameraGranted = ContextCompat.checkSelfPermission(
             this, Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
+        viewModel.onCameraPermissionResult(cameraGranted)
 
-        if (alreadyGranted) {
-            viewModel.onCameraPermissionResult(true)
-        } else {
-            viewModel.onCameraPermissionResult(false)
+        // On API 33+, also check if notification permission is already granted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val notifGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            viewModel.onNotificationPermissionResult(notifGranted)
         }
+        // On API < 33, notifications are always allowed — no check needed
     }
 
-    private fun requestCameraAndNotificationPermissions() {
+    private fun requestPermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)

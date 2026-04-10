@@ -28,12 +28,6 @@ fun ImageProxy.toArgbBitmap(): Bitmap {
     return bitmap
 }
 
-/**
- * Top-level form used by EchoNavService which calls toArgbBitmap(image).
- * Delegates to the extension above.
- */
-fun toArgbBitmap(image: ImageProxy): Bitmap = image.toArgbBitmap()
-
 // ── Bitmap rotation ───────────────────────────────────────────────────────
 
 /**
@@ -47,12 +41,6 @@ fun Bitmap.rotated(degrees: Float): Bitmap {
     val matrix = Matrix().apply { postRotate(degrees) }
     return Bitmap.createBitmap(this, 0, 0, width, height, matrix, true)
 }
-
-/**
- * Top-level form used by EchoNavService which calls rotated(bmp, degrees).
- * Delegates to the extension above.
- */
-fun rotated(bitmap: Bitmap, degrees: Float): Bitmap = bitmap.rotated(degrees)
 
 // ── Float formatting ──────────────────────────────────────────────────────
 

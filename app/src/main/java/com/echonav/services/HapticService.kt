@@ -26,9 +26,11 @@ class HapticService(context: Context) {
     companion object {
         private const val TAG = "HapticService"
 
-        // 🔴 STOP pattern: three strong rapid pulses
-        private val STOP_PATTERN    = longArrayOf(0L, 200L, 80L, 200L, 80L, 200L)
-        private val STOP_AMPLITUDES = intArrayOf(0, 255, 0, 255, 0, 255)
+        // 🔴 DANGER pattern: strong triple pulse repeated — continuous until cancelled
+        // repeat=0 means loop from index 0, giving a continuous urgent buzz
+        private val DANGER_PATTERN    = longArrayOf(0L, 250L, 100L, 250L, 100L, 250L, 200L)
+        private val DANGER_AMPLITUDES = intArrayOf(0, 255, 0, 255, 0, 255, 0)
+        private const val DANGER_REPEAT = 0 // loop from start
 
         // 🟡 LEFT obstacle pattern: short-long (nudge right)
         private val LEFT_PATTERN    = longArrayOf(0L, 60L, 80L, 180L)
@@ -52,34 +54,42 @@ class HapticService(context: Context) {
     }
 
     /**
-     * Triggers STOP vibration — strong triple pulse.
-     * Used when an obstacle is CRITICALLY close in the center.
+     * Triggers DANGER vibration — strong repeating pulse until cancelled.
+     * Used when a CRITICAL obstacle is detected. Loops continuously so the user
+     * feels urgent feedback regardless of how long TTS takes.
+     * Caller must call cancel() when the danger has passed.
      */
-    fun stop() {
+    fun danger() {
         if (!vibrator.hasVibrator()) return
         try {
             vibrator.cancel()
-            val effect = VibrationEffect.createWaveform(STOP_PATTERN, STOP_AMPLITUDES, -1)
+            val effect = VibrationEffect.createWaveform(
+                DANGER_PATTERN, DANGER_AMPLITUDES, DANGER_REPEAT
+            )
             vibrator.vibrate(effect)
         } catch (e: Exception) {
-            Log.w(TAG, "Stop vibration failed: ${e.message}")
+            Log.w(TAG, "Danger vibration failed: ${e.message}")
         }
     }
 
     /**
      * Triggers directional vibration based on where the obstacle is.
-     * Left obstacle → right-nudge pattern.
-     * Right obstacle → left-nudge pattern.
-     * Center obstacle → stop pattern.
+     * LEFT obstacle → right-nudge pattern (short-long).
+     * RIGHT obstacle → left-nudge pattern (long-short).
+     * CENTER obstacle → danger pattern (repeating — calls danger()).
      */
     fun directional(zone: DirectionEngine.Zone) {
+        if (zone == DirectionEngine.Zone.CENTER) {
+            danger()
+            return
+        }
         if (!vibrator.hasVibrator()) return
         try {
             vibrator.cancel()
             val (pattern, amplitudes) = when (zone) {
-                DirectionEngine.Zone.LEFT   -> LEFT_PATTERN to LEFT_AMPLITUDES
-                DirectionEngine.Zone.RIGHT  -> RIGHT_PATTERN to RIGHT_AMPLITUDES
-                DirectionEngine.Zone.CENTER -> STOP_PATTERN to STOP_AMPLITUDES
+                DirectionEngine.Zone.LEFT  -> LEFT_PATTERN to LEFT_AMPLITUDES
+                DirectionEngine.Zone.RIGHT -> RIGHT_PATTERN to RIGHT_AMPLITUDES
+                DirectionEngine.Zone.CENTER -> LEFT_PATTERN to LEFT_AMPLITUDES // unreachable
             }
             val effect = VibrationEffect.createWaveform(pattern, amplitudes, -1)
             vibrator.vibrate(effect)
@@ -102,9 +112,9 @@ class HapticService(context: Context) {
     }
 
     /**
-     * Legacy danger method — maps to stop().
+     * Legacy alias — maps to danger().
      */
-    fun danger() = stop()
+    fun stop() = danger()
 
     /**
      * Cancels any in-progress vibration.

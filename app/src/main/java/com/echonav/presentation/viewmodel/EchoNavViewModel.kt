@@ -17,21 +17,51 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+/**
+ * EchoNavViewModel — thin bridge between the UI and EchoNavService.
+ *
+ * Design:
+ *   - All real state lives in EchoNavService._uiState (single source of truth).
+ *   - This ViewModel mirrors that state via a collected coroutine the moment
+ *     the service is bound, replacing the local default.
+ *   - _pendingPermission caches any permission result that arrives before the
+ *     service is bound, so it is never lost.
+ */
 class EchoNavViewModel(application: Application) : AndroidViewModel(application) {
 
     private var echoNavService: EchoNavService? = null
 
+    // Mirrors Service state. Starts with the default until the service connects.
     private val _uiState = MutableStateFlow(EchoNavUiState())
     val uiState: StateFlow<EchoNavUiState> = _uiState.asStateFlow()
+
+    // Cache for permission result that may arrive before service is bound
+    private var pendingPermissionResult: Boolean? = null
+
+    // Cache for surface provider that may be attached before service is bound
+    private var pendingSurfaceProvider: Preview.SurfaceProvider? = null
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val localBinder = binder as EchoNavService.LocalBinder
-            echoNavService = localBinder.getService()
-            
-            // Sync state from Service to ViewModel UI
+            val service = localBinder.getService()
+            echoNavService = service
+
+            // Replay any permission result that arrived before we were bound
+            pendingPermissionResult?.let { granted ->
+                service.setCameraPermissionGranted(granted)
+                pendingPermissionResult = null
+            }
+
+            // Replay any surface provider that was attached before we were bound
+            pendingSurfaceProvider?.let { provider ->
+                service.surfaceProvider = provider
+                pendingSurfaceProvider = null
+            }
+
+            // Mirror service state into our own StateFlow (single source of truth)
             viewModelScope.launch {
-                echoNavService?.uiState?.collect { state ->
+                service.uiState.collect { state ->
                     _uiState.value = state
                 }
             }
@@ -43,11 +73,8 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        // Start Foreground Service so it doesn't die when app leaves foreground
         val serviceIntent = Intent(application, EchoNavService::class.java)
         ContextCompat.startForegroundService(application, serviceIntent)
-        
-        // Bind to service to allow communication
         application.bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
@@ -56,20 +83,37 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
         try {
             getApplication<Application>().unbindService(serviceConnection)
         } catch (e: Exception) {
-            // Ignore if already unbound
+            // Already unbound — safe to ignore
         }
     }
 
+    /**
+     * Attaches the camera preview surface to the service.
+     * Safe to call before the service is bound — cached and replayed on connect.
+     */
     fun attachSurfaceProvider(provider: Preview.SurfaceProvider?) {
-        echoNavService?.surfaceProvider = provider
+        val service = echoNavService
+        if (service != null) {
+            service.surfaceProvider = provider
+        } else {
+            // Service not bound yet — cache it for replay in onServiceConnected
+            pendingSurfaceProvider = provider
+        }
     }
 
+    /**
+     * Reports the camera permission result to the service.
+     * Safe to call before the service is bound — cached and replayed on connect.
+     */
     fun onCameraPermissionResult(granted: Boolean) {
-        // We use a slight delay or cache this if service isn't bound yet.
-        // For simplicity, update directly. If it fails, standard state handles it.
-        echoNavService?.setCameraPermissionGranted(granted) ?: run {
-            // Unbound edge case: update local UI state immediately, then service when it connects
+        val service = echoNavService
+        if (service != null) {
+            service.setCameraPermissionGranted(granted)
+        } else {
+            // Service not bound yet — update local state so UI doesn't stall,
+            // and cache the result for replay when the service connects.
             _uiState.value = _uiState.value.copy(hasCameraPermission = granted)
+            pendingPermissionResult = granted
         }
     }
 
@@ -81,5 +125,19 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
         echoNavService?.switchMode()
     }
 
+    /**
+     * Reports the notification permission result.
+     * On API 33+, if denied the foreground service notification cannot be shown
+     * and Android may kill the service. The service speaks a warning to the user.
+     */
+    fun onNotificationPermissionResult(granted: Boolean) {
+        echoNavService?.setNotificationPermissionGranted(granted)
+            ?: run {
+                // Service not bound yet — update local state so UI reflects it
+                _uiState.value = _uiState.value.copy(hasNotificationPermission = granted)
+            }
+    }
+
+    /** Retained for EchoNavImageAnalyzer compatibility. Not used in the live pipeline. */
     fun analyzeFrame(bitmap: Bitmap) {}
 }
