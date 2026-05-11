@@ -61,8 +61,7 @@ fun EchoNavScreen(viewModel: EchoNavViewModel) {
         if (state.hasCameraPermission) {
             CameraPreviewView(
                 modifier     = Modifier.fillMaxSize(),
-                viewModel    = viewModel,
-                isDetecting  = state.isDetecting
+                viewModel    = viewModel
             )
         }
 

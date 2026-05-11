@@ -10,6 +10,7 @@ tensorflowLite = "2.16.1"
 tensorflowLiteSupport = "0.4.4"
 coroutines = "1.8.1"
 hilt = "2.51.1"
+robolectric = "4.16.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -38,6 +39,9 @@ tensorflow-lite-task-vision = { group = "org.tensorflow", name = "tensorflow-lit
 
 # Coroutines
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+
+# Testing
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

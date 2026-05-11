@@ -12,55 +12,51 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.echonav.services.EchoNavService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * EchoNavViewModel — thin bridge between the UI and EchoNavService.
- *
- * Design:
- *   - All real state lives in EchoNavService._uiState (single source of truth).
- *   - This ViewModel mirrors that state via a collected coroutine the moment
- *     the service is bound, replacing the local default.
- *   - _pendingPermission caches any permission result that arrives before the
- *     service is bound, so it is never lost.
+ * UI bridge to EchoNavService. The foreground service remains the source of truth.
  */
 class EchoNavViewModel(application: Application) : AndroidViewModel(application) {
 
     private var echoNavService: EchoNavService? = null
+    private var isServiceBindingRequested = false
+    private var isServiceBound = false
+    private var uiStateCollectorJob: Job? = null
 
-    // Mirrors Service state. Starts with the default until the service connects.
+    private var pendingCameraPermission: Boolean? = null
+    private var pendingNotificationPermission: Boolean? = null
+    private var pendingSurfaceProvider: Preview.SurfaceProvider? = null
+
     private val _uiState = MutableStateFlow(EchoNavUiState())
     val uiState: StateFlow<EchoNavUiState> = _uiState.asStateFlow()
-
-    // Cache for permission result that may arrive before service is bound
-    private var pendingPermissionResult: Boolean? = null
-
-    // Cache for surface provider that may be attached before service is bound
-    private var pendingSurfaceProvider: Preview.SurfaceProvider? = null
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val localBinder = binder as EchoNavService.LocalBinder
             val service = localBinder.getService()
             echoNavService = service
+            isServiceBound = true
+            isServiceBindingRequested = false
 
-            // Replay any permission result that arrived before we were bound
-            pendingPermissionResult?.let { granted ->
-                service.setCameraPermissionGranted(granted)
-                pendingPermissionResult = null
+            service.setCameraPermissionGranted(
+                pendingCameraPermission ?: _uiState.value.hasCameraPermission
+            )
+            pendingCameraPermission = null
+
+            pendingNotificationPermission?.let { granted ->
+                service.setNotificationPermissionGranted(granted)
+                pendingNotificationPermission = null
             }
 
-            // Replay any surface provider that was attached before we were bound
-            pendingSurfaceProvider?.let { provider ->
-                service.surfaceProvider = provider
-                pendingSurfaceProvider = null
-            }
+            service.setSurfaceProvider(pendingSurfaceProvider)
 
-            // Mirror service state into our own StateFlow (single source of truth)
-            viewModelScope.launch {
+            uiStateCollectorJob?.cancel()
+            uiStateCollectorJob = viewModelScope.launch {
                 service.uiState.collect { state ->
                     _uiState.value = state
                 }
@@ -69,75 +65,81 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
 
         override fun onServiceDisconnected(name: ComponentName?) {
             echoNavService = null
+            isServiceBound = false
+            isServiceBindingRequested = false
+            uiStateCollectorJob?.cancel()
+            uiStateCollectorJob = null
         }
-    }
-
-    init {
-        val serviceIntent = Intent(application, EchoNavService::class.java)
-        ContextCompat.startForegroundService(application, serviceIntent)
-        application.bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
     override fun onCleared() {
         super.onCleared()
+        uiStateCollectorJob?.cancel()
         try {
-            getApplication<Application>().unbindService(serviceConnection)
-        } catch (e: Exception) {
-            // Already unbound — safe to ignore
+            if (isServiceBound || isServiceBindingRequested) {
+                getApplication<Application>().unbindService(serviceConnection)
+            }
+        } catch (_: Exception) {
         }
     }
 
-    /**
-     * Attaches the camera preview surface to the service.
-     * Safe to call before the service is bound — cached and replayed on connect.
-     */
     fun attachSurfaceProvider(provider: Preview.SurfaceProvider?) {
-        val service = echoNavService
-        if (service != null) {
-            service.surfaceProvider = provider
+        pendingSurfaceProvider = provider
+        echoNavService?.setSurfaceProvider(provider)
+    }
+
+    fun setSurfaceProvider(provider: Preview.SurfaceProvider) {
+        attachSurfaceProvider(provider)
+    }
+
+    fun onCameraPermissionResult(granted: Boolean) {
+        pendingCameraPermission = granted
+        _uiState.value = _uiState.value.copy(hasCameraPermission = granted)
+
+        if (granted) {
+            ensureServiceBound()
         } else {
-            // Service not bound yet — cache it for replay in onServiceConnected
-            pendingSurfaceProvider = provider
+            echoNavService?.setCameraPermissionGranted(false)
         }
     }
 
-    /**
-     * Reports the camera permission result to the service.
-     * Safe to call before the service is bound — cached and replayed on connect.
-     */
-    fun onCameraPermissionResult(granted: Boolean) {
-        val service = echoNavService
-        if (service != null) {
-            service.setCameraPermissionGranted(granted)
-        } else {
-            // Service not bound yet — update local state so UI doesn't stall,
-            // and cache the result for replay when the service connects.
-            _uiState.value = _uiState.value.copy(hasCameraPermission = granted)
-            pendingPermissionResult = granted
-        }
+    fun onNotificationPermissionResult(granted: Boolean) {
+        pendingNotificationPermission = granted
+        _uiState.value = _uiState.value.copy(hasNotificationPermission = granted)
+        echoNavService?.setNotificationPermissionGranted(granted)
     }
 
     fun onTap() {
-        echoNavService?.toggleDetection()
+        val service = echoNavService
+        if (service != null) {
+            service.toggleDetection()
+        } else if (_uiState.value.hasCameraPermission) {
+            ensureServiceBound()
+        }
     }
 
     fun onLongPress() {
         echoNavService?.switchMode()
     }
 
-    /**
-     * Reports the notification permission result.
-     * On API 33+, if denied the foreground service notification cannot be shown
-     * and Android may kill the service. The service speaks a warning to the user.
-     */
-    fun onNotificationPermissionResult(granted: Boolean) {
-        echoNavService?.setNotificationPermissionGranted(granted)
-            ?: run {
-                // Service not bound yet — update local state so UI reflects it
-                _uiState.value = _uiState.value.copy(hasNotificationPermission = granted)
-            }
+    fun analyzeFrame(bitmap: Bitmap) {
+        bitmap.recycle()
     }
 
-    /** Retained for EchoNavImageAnalyzer compatibility. Not used in the live pipeline. */
-    fun analyzeFrame(bitmap: Bitmap) {}
+    private fun ensureServiceBound() {
+        if (isServiceBound || isServiceBindingRequested) return
+
+        val application = getApplication<Application>()
+        val serviceIntent = Intent(application, EchoNavService::class.java)
+        try {
+            ContextCompat.startForegroundService(application, serviceIntent)
+            isServiceBindingRequested = application.bindService(
+                serviceIntent,
+                serviceConnection,
+                Context.BIND_AUTO_CREATE
+            )
+        } catch (_: Exception) {
+            isServiceBindingRequested = false
+        }
+    }
 }

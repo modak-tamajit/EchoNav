@@ -8,22 +8,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.echonav.presentation.viewmodel.EchoNavViewModel
 
 /**
- * CameraPreviewView hosts a CameraX PreviewView inside Jetpack Compose.
- *
- * Camera ownership now lives entirely in EchoNavService, which binds both
- * Preview and ImageAnalysis in a single call to avoid race conditions.
- *
- * This composable simply creates a PreviewView and registers its
- * SurfaceProvider with the Service via the ViewModel. When the composable
- * is disposed, the surface provider is cleared so the Service can release it.
+ * Hosts CameraX PreviewView. Camera binding itself is owned by EchoNavService.
  */
 @Composable
 fun CameraPreviewView(
     modifier: Modifier = Modifier,
-    viewModel: com.echonav.presentation.viewmodel.EchoNavViewModel,
-    isDetecting: Boolean
+    viewModel: EchoNavViewModel
 ) {
     val context = LocalContext.current
 
@@ -34,9 +27,8 @@ fun CameraPreviewView(
         }
     }
 
-    // Register / unregister this view's surface provider with the Service
     DisposableEffect(previewView) {
-        Log.i("CameraPreviewView", "Attaching surface provider to service")
+        Log.i("CameraPreviewView", "Attaching surface provider")
         viewModel.attachSurfaceProvider(previewView.surfaceProvider)
 
         onDispose {

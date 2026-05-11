@@ -89,6 +89,7 @@ dependencies {
 
     // Unit tests (JVM — no device needed)
     testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.robolectric)
 
     // Instrumented tests (device/emulator)
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

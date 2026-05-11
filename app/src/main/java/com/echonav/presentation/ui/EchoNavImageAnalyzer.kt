@@ -8,11 +8,7 @@ import com.echonav.utils.rotated
 import com.echonav.utils.toArgbBitmap
 
 /**
- * EchoNavImageAnalyzer — kept for reference but not wired into the active pipeline.
- * The live camera pipeline runs entirely inside EchoNavService.
- *
- * If you want to move analysis back into the UI layer in future, this class
- * is the correct entry point for a CameraX ImageAnalysis use case.
+ * Retained for reference; the live analysis pipeline runs in EchoNavService.
  */
 class EchoNavImageAnalyzer(
     private val viewModel: EchoNavViewModel
