@@ -1,6 +1,7 @@
 package com.echonav.domain.usecase
 
 import com.echonav.data.model.DetectedObject
+import com.echonav.data.model.NavigationCalibration
 
 /**
  * Classifies obstacles into safety levels for navigation.
@@ -24,12 +25,15 @@ class RiskAssessment(
         val zone: DirectionEngine.Zone
     )
 
-    fun assess(obj: DetectedObject): RiskResult {
-        val distanceBand = distanceUseCase.estimate(obj)
+    fun assess(
+        obj: DetectedObject,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT
+    ): RiskResult {
+        val distanceBand = distanceUseCase.estimate(obj, calibration)
         val distance = distanceBand.label
-        val zone = directionEngine.getZone(obj)
+        val zone = directionEngine.getZone(obj, calibration)
 
-        val level = when (distanceBand) {
+        val distanceLevel = when (distanceBand) {
             DistanceUseCase.DistanceBand.VERY_CLOSE -> RiskLevel.CRITICAL
             DistanceUseCase.DistanceBand.ONE_STEP -> when (zone) {
                 DirectionEngine.Zone.CENTER -> RiskLevel.CRITICAL
@@ -42,20 +46,39 @@ class RiskAssessment(
             DistanceUseCase.DistanceBand.FAR -> RiskLevel.SAFE
         }
 
+        val motionLevel = when {
+            obj.timeToCollisionSeconds != null && obj.timeToCollisionSeconds <= 1.8f ->
+                RiskLevel.CRITICAL
+            obj.isApproaching && obj.timeToCollisionSeconds != null && obj.timeToCollisionSeconds <= 4.5f ->
+                RiskLevel.WARNING
+            obj.isApproaching && zone == DirectionEngine.Zone.CENTER ->
+                RiskLevel.WARNING
+            else -> RiskLevel.SAFE
+        }
+
+        val level = listOf(distanceLevel, motionLevel).minBy { it.ordinal }
+
         return RiskResult(level, obj, distance, distanceBand, zone)
     }
 
-    fun assessAll(objects: List<DetectedObject>): List<RiskResult> =
-        objects.map { assess(it) }.sortedWith(
+    fun assessAll(
+        objects: List<DetectedObject>,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT
+    ): List<RiskResult> =
+        objects.map { assess(it, calibration) }.sortedWith(
             compareBy<RiskResult> { it.level.ordinal }
                 .thenBy { if (it.zone == DirectionEngine.Zone.CENTER) 0 else 1 }
+                .thenBy { it.obj.timeToCollisionSeconds ?: Float.MAX_VALUE }
                 .thenByDescending { it.distanceBand.urgency }
                 .thenByDescending { it.obj.normalizedArea }
                 .thenByDescending { it.obj.confidence }
         )
 
-    fun getOverallRisk(objects: List<DetectedObject>): RiskLevel {
+    fun getOverallRisk(
+        objects: List<DetectedObject>,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT
+    ): RiskLevel {
         if (objects.isEmpty()) return RiskLevel.SAFE
-        return assessAll(objects).first().level
+        return assessAll(objects, calibration).first().level
     }
 }

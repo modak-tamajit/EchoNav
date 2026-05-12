@@ -4,7 +4,7 @@
 
 ## 🔴 Build Errors
 
-### `FileNotFoundException: efficientdet_lite0.tflite`
+### `FileNotFoundException: efficientdet_lite2.tflite`
 **Cause:** The model file is missing from `app/src/main/assets/`.  
 **Fix:**
 ```bash
@@ -71,12 +71,12 @@ Right-click `res/` → `New → Image Asset` → set Foreground Layer to the vec
 ---
 
 ### Very high latency (> 300ms per frame)
-**Cause A:** NNAPI not available on this SoC — falling back to CPU.  
-**Diagnostic:** Check Logcat for `"ObjectDetector initialized with CPU fallback"`.
+**Cause A:** CPU inference is overloaded by another app or thermal throttling.
+**Diagnostic:** Check Logcat for `"ObjectDetector ready"` and per-frame inference timing.
 
-**Fix:** This is expected on some devices. CPU inference at 150–200ms is still usable
-for pedestrian-speed navigation. The `STRATEGY_KEEP_ONLY_LATEST` in ImageAnalysis
-ensures the most recent frame is always processed — no frame queue backlog.
+**Fix:** CPU inference at 150–250ms is still usable for pedestrian-speed navigation.
+The `STRATEGY_KEEP_ONLY_LATEST` in ImageAnalysis ensures the most recent frame is
+always processed — no frame queue backlog.
 
 **Cause B:** Device is thermally throttled.  
 **Fix:** Let the device cool. Thermal throttling typically halves CPU/GPU frequency.
@@ -121,11 +121,11 @@ adb logcat -s ObjectDetectorRepo SpeechService EchoNavViewModel CameraPreviewVie
 
 | Device / SoC | Notes |
 |-------------|-------|
-| Snapdragon 8 Gen 1+ | NNAPI works. Expect ~40ms inference. |
-| Snapdragon 6xx / 7xx | NNAPI usually works. ~60–100ms. |
-| MediaTek Dimensity | NNAPI may not be available. CPU fallback ~100–180ms. |
-| Exynos 990 and below | Mixed NNAPI support. Test with benchmark. |
-| Emulator (x86_64) | NNAPI unavailable. CPU only. ~200–400ms. Usable for UI testing only. |
+| Snapdragon 8 Gen 1+ | Expect fast CPU inference and stable haptics. |
+| Snapdragon 6xx / 7xx | Usable, usually ~100–180ms depending on thermals. |
+| MediaTek Dimensity | Usable, but test sustained latency on the target device. |
+| Exynos 990 and below | Mixed sustained CPU performance. Test with real walking pace. |
+| Emulator (x86_64) | CPU only. ~200–400ms. Usable for UI testing only. |
 
 ---
 
@@ -135,5 +135,5 @@ To verify the audio-first UX:
 1. Put on headphones or earbuds.
 2. Cover the screen with a sheet of paper (simulate no visual feedback).
 3. Walk around a room and verify the app guides you by voice alone.
-4. Test all three modes: Explore, Focus, Silent.
+4. Test all four modes: Navigate, Explore, Silent, Ultra Lite.
 5. Approach an object quickly — verify "Caution" and strong haptic fire before contact.

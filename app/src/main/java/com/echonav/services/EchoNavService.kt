@@ -21,13 +21,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.echonav.data.local.CalibrationStore
 import com.echonav.data.model.AppMode
+import com.echonav.data.model.NavigationCalibration
 import com.echonav.data.repository.ObjectDetectorRepository
 import com.echonav.domain.usecase.DirectionEngine
 import com.echonav.domain.usecase.DistanceUseCase
 import com.echonav.domain.usecase.FeedbackFilterUseCase
 import com.echonav.domain.usecase.GuidanceEngine
 import com.echonav.domain.usecase.NavigationGuidance
+import com.echonav.domain.usecase.ObjectTracker
 import com.echonav.domain.usecase.PriorityFilter
 import com.echonav.domain.usecase.RiskAssessment
 import com.echonav.domain.usecase.TemporalFilter
@@ -70,6 +73,7 @@ class EchoNavService : LifecycleService() {
     private lateinit var speechService: SpeechService
     private lateinit var hapticService: HapticService
     private lateinit var repository: ObjectDetectorRepository
+    private lateinit var calibrationStore: CalibrationStore
 
     private val distanceUseCase = DistanceUseCase()
     private val directionEngine = DirectionEngine()
@@ -78,6 +82,7 @@ class EchoNavService : LifecycleService() {
     private val temporalFilter = TemporalFilter()
     private val priorityFilter = PriorityFilter()
     private val feedbackFilter = FeedbackFilterUseCase()
+    private val objectTracker = ObjectTracker(distanceUseCase)
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
@@ -87,6 +92,7 @@ class EchoNavService : LifecycleService() {
     @Volatile private var lastFrameTimestamp = 0L
     @Volatile private var lastGuidanceMessage = ""
     @Volatile private var lastCriticalTimestamp = 0L
+    @Volatile private var calibration = NavigationCalibration.DEFAULT
 
     private val isProcessingFrame = AtomicBoolean(false)
 
@@ -99,6 +105,9 @@ class EchoNavService : LifecycleService() {
         speechService = SpeechService(this)
         hapticService = HapticService(this)
         repository = ObjectDetectorRepository(this)
+        calibrationStore = CalibrationStore(this)
+        calibration = calibrationStore.load()
+        _uiState.update { it.copy(calibrationProfile = calibration.profile.name) }
 
         createNotificationChannel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -215,6 +224,14 @@ class EchoNavService : LifecycleService() {
         if (_uiState.value.isDetecting) bindCamera()
     }
 
+    fun cycleCalibration() {
+        calibration = calibrationStore.cycleProfile()
+        resetFilters()
+        _uiState.update { it.copy(calibrationProfile = calibration.profile.name) }
+        speechService.speak(calibration.announcement, interrupt = true)
+        hapticService.awareness()
+    }
+
     private fun startDetection() {
         resetFilters()
         lastFrameTimestamp = 0L
@@ -238,6 +255,7 @@ class EchoNavService : LifecycleService() {
     private fun resetFilters() {
         feedbackFilter.reset()
         temporalFilter.reset()
+        objectTracker.reset()
         lastCriticalTimestamp = 0L
     }
 
@@ -360,10 +378,21 @@ class EchoNavService : LifecycleService() {
         val state = _uiState.value
         if (!state.isDetecting || !state.isModelReady) return
 
+        val calibrationSnapshot = calibration
         val result = repository.detect(bitmap)
         val confirmed = temporalFilter.filter(result.objects)
-        val prioritized = priorityFilter.filter(confirmed)
-        val guidance = guidanceEngine.generateSceneGuidance(prioritized, state.currentMode)
+        val tracked = objectTracker.track(
+            detections = confirmed,
+            timestampMs = System.currentTimeMillis(),
+            calibration = calibrationSnapshot
+        )
+        val prioritized = priorityFilter.filter(tracked)
+        val guidance = guidanceEngine.generateSceneGuidance(
+            obstacles = prioritized,
+            mode = state.currentMode,
+            calibration = calibrationSnapshot,
+            sceneObjects = tracked
+        )
 
         withContext(Dispatchers.Main) {
             _uiState.update {
@@ -376,16 +405,17 @@ class EchoNavService : LifecycleService() {
         }
 
         when (state.currentMode) {
-            AppMode.NAVIGATE -> handleNavigateMode(guidance, prioritized)
-            AppMode.EXPLORE -> handleNavigateMode(guidance, prioritized)
-            AppMode.SILENT -> handleSilentMode(guidance, prioritized)
-            AppMode.ULTRA_LITE -> handleUltraLiteMode(guidance, prioritized)
+            AppMode.NAVIGATE -> handleNavigateMode(guidance, prioritized, calibrationSnapshot)
+            AppMode.EXPLORE -> handleNavigateMode(guidance, prioritized, calibrationSnapshot)
+            AppMode.SILENT -> handleSilentMode(guidance, prioritized, calibrationSnapshot)
+            AppMode.ULTRA_LITE -> handleUltraLiteMode(guidance, prioritized, calibrationSnapshot)
         }
     }
 
     private fun handleNavigateMode(
         guidance: NavigationGuidance,
-        obstacles: List<com.echonav.data.model.DetectedObject>
+        obstacles: List<com.echonav.data.model.DetectedObject>,
+        calibration: NavigationCalibration
     ) {
         if (guidance.isCritical) {
             val now = System.currentTimeMillis()
@@ -415,11 +445,12 @@ class EchoNavService : LifecycleService() {
             if (feedbackFilter.shouldAnnounce(clearObj, "far ahead")) {
                 speechService.speak(guidance.message)
                 lastGuidanceMessage = guidance.message
+                hapticService.pathClear()
             }
             return
         }
 
-        val distance = distanceUseCase.execute(topObstacle)
+        val distance = distanceUseCase.execute(topObstacle, calibration)
         if (!feedbackFilter.shouldAnnounce(topObstacle, distance)) return
         if (guidance.message == lastGuidanceMessage) return
 
@@ -427,8 +458,11 @@ class EchoNavService : LifecycleService() {
         lastGuidanceMessage = guidance.message
 
         when (guidance.riskLevel) {
-            RiskAssessment.RiskLevel.WARNING ->
-                hapticService.directional(directionEngine.getZone(topObstacle))
+            RiskAssessment.RiskLevel.WARNING -> {
+                val zone = directionEngine.getZone(topObstacle, calibration)
+                if (topObstacle.isApproaching) hapticService.approaching(zone)
+                else hapticService.directional(zone)
+            }
             RiskAssessment.RiskLevel.SAFE ->
                 hapticService.cancel()
             RiskAssessment.RiskLevel.CRITICAL -> Unit
@@ -437,7 +471,8 @@ class EchoNavService : LifecycleService() {
 
     private fun handleSilentMode(
         guidance: NavigationGuidance,
-        obstacles: List<com.echonav.data.model.DetectedObject>
+        obstacles: List<com.echonav.data.model.DetectedObject>,
+        calibration: NavigationCalibration
     ) {
         val topObstacle = obstacles.firstOrNull()
         if (topObstacle == null) {
@@ -445,17 +480,19 @@ class EchoNavService : LifecycleService() {
             return
         }
 
-        val zone = directionEngine.getZone(topObstacle)
+        val zone = directionEngine.getZone(topObstacle, calibration)
         when (guidance.riskLevel) {
             RiskAssessment.RiskLevel.CRITICAL -> hapticService.stop()
-            RiskAssessment.RiskLevel.WARNING -> hapticService.directional(zone)
+            RiskAssessment.RiskLevel.WARNING ->
+                if (topObstacle.isApproaching) hapticService.approaching(zone) else hapticService.directional(zone)
             RiskAssessment.RiskLevel.SAFE -> hapticService.cancel()
         }
     }
 
     private fun handleUltraLiteMode(
         guidance: NavigationGuidance,
-        obstacles: List<com.echonav.data.model.DetectedObject>
+        obstacles: List<com.echonav.data.model.DetectedObject>,
+        calibration: NavigationCalibration
     ) {
         when (guidance.riskLevel) {
             RiskAssessment.RiskLevel.CRITICAL -> {
@@ -471,7 +508,8 @@ class EchoNavService : LifecycleService() {
             }
             RiskAssessment.RiskLevel.WARNING -> {
                 obstacles.firstOrNull()?.let {
-                    hapticService.directional(directionEngine.getZone(it))
+                    val zone = directionEngine.getZone(it, calibration)
+                    if (it.isApproaching) hapticService.approaching(zone) else hapticService.directional(zone)
                 }
             }
             RiskAssessment.RiskLevel.SAFE -> hapticService.cancel()

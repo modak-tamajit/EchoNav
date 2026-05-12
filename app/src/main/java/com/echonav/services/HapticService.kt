@@ -26,6 +26,13 @@ class HapticService(context: Context) {
         private val RIGHT_PATTERN = longArrayOf(0L, 180L, 80L, 60L)
         private val RIGHT_AMPLITUDES = intArrayOf(0, 220, 0, 180)
 
+        private val APPROACH_LEFT_PATTERN = longArrayOf(0L, 70L, 50L, 120L, 50L, 190L)
+        private val APPROACH_RIGHT_PATTERN = longArrayOf(0L, 190L, 50L, 120L, 50L, 70L)
+        private val APPROACH_AMPLITUDES = intArrayOf(0, 135, 0, 195, 0, 255)
+
+        private val CLEAR_PATTERN = longArrayOf(0L, 45L, 70L, 45L)
+        private val CLEAR_AMPLITUDES = intArrayOf(0, 70, 0, 70)
+
         private const val AWARENESS_DURATION = 80L
         private const val AWARENESS_AMPLITUDE = 110
     }
@@ -81,6 +88,38 @@ class HapticService(context: Context) {
             vibrator.vibrate(effect)
         } catch (e: Exception) {
             Log.w(TAG, "Awareness vibration failed: ${e.message}")
+        }
+    }
+
+    fun approaching(zone: DirectionEngine.Zone) {
+        if (zone == DirectionEngine.Zone.CENTER) {
+            danger()
+            return
+        }
+        if (!vibrator.hasVibrator()) return
+
+        try {
+            vibrator.cancel()
+            val pattern = when (zone) {
+                DirectionEngine.Zone.LEFT -> APPROACH_LEFT_PATTERN
+                DirectionEngine.Zone.RIGHT -> APPROACH_RIGHT_PATTERN
+                DirectionEngine.Zone.CENTER -> APPROACH_LEFT_PATTERN
+            }
+            val effect = VibrationEffect.createWaveform(pattern, APPROACH_AMPLITUDES, -1)
+            vibrator.vibrate(effect)
+        } catch (e: Exception) {
+            Log.w(TAG, "Approach vibration failed: ${e.message}")
+        }
+    }
+
+    fun pathClear() {
+        if (!vibrator.hasVibrator()) return
+        try {
+            vibrator.cancel()
+            val effect = VibrationEffect.createWaveform(CLEAR_PATTERN, CLEAR_AMPLITUDES, -1)
+            vibrator.vibrate(effect)
+        } catch (e: Exception) {
+            Log.w(TAG, "Path-clear vibration failed: ${e.message}")
         }
     }
 

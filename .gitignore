@@ -15,6 +15,7 @@ app/build/
 
 # TFLite model (large binary — download via script)
 app/src/main/assets/*.tflite
+!app/src/main/assets/efficientdet_lite2.tflite
 
 # Keystore
 *.jks

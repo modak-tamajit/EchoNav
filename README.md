@@ -15,9 +15,11 @@ EchoNav is a fully offline Android app that uses real-time computer vision to de
 | Android Studio | Hedgehog / Iguana / Meerkat (2023.1+) |
 | JDK | 17+ |
 | Android device | API 26+ (Android 8.0+) |
-| `curl` or `wget` | For model download |
+| `curl` or `wget` | Optional, only to refresh the bundled model |
 
-### 2. Download the TFLite model
+### 2. Model asset
+
+EchoNav now includes `app/src/main/assets/efficientdet_lite2.tflite`, so the app can build and run its detector fully offline after checkout. To refresh the bundled model manually:
 
 ```bash
 cd EchoNav
@@ -25,14 +27,7 @@ chmod +x download_model.sh
 ./download_model.sh
 ```
 
-This places two files in `app/src/main/assets/`:
-- `efficientdet_lite0.tflite` — 4.4MB quantized object detection model
-- `coco_labels.txt` — 80 COCO class labels
-
-> **Windows users:** Download manually:
-> - Model: https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/object_detection/android/lite-model_efficientdet_lite0_detection_metadata_1.tflite
-> - Save as `app/src/main/assets/efficientdet_lite0.tflite`
-> - Create `app/src/main/assets/coco_labels.txt` with one label per line (see `download_model.sh` for content)
+The detector prefers `efficientdet_lite2.tflite` and falls back to a local Lite0 asset if one is present.
 
 ### 3. Open in Android Studio
 
@@ -49,7 +44,7 @@ Run → Run 'app'  (or Shift+F10)
 
 ### 5. Grant Permissions
 
-When prompted, allow **Camera** access. That's the only permission needed.
+When prompted, allow **Camera** access. On Android 13+, also allow notifications so the foreground navigation service can stay active.
 
 ---
 
@@ -58,23 +53,25 @@ When prompted, allow **Camera** access. That's the only permission needed.
 | Gesture | Action |
 |---------|--------|
 | **Tap anywhere** | Start / Stop detection |
-| **Long press** | Cycle through modes: Explore → Focus → Silent |
+| **Double tap** | Cycle calibration: Standard → Compact → Conservative |
+| **Long press** | Cycle modes: Navigate → Explore → Silent → Ultra Lite |
 
 ### Modes
 
 | Mode | Behaviour |
 |------|-----------|
-| **Explore** | Announces all detected objects. Best for open spaces. |
-| **Focus** | Announces only the closest object. Best for crowds. |
-| **Silent** | Voice off, haptic only. Best for meetings / quiet spaces. |
+| **Navigate** | Voice + haptic guidance for safe walking. |
+| **Explore** | Adds object names for learning a space. |
+| **Silent** | Haptic-only feedback for quiet places. |
+| **Ultra Lite** | Lower resolution and slower cadence for battery saving. |
 
 ### Voice Examples
 
 ```
-"Person ahead"
-"Chair on your left"
-"Car on your right, nearby"
-"Person ahead, very close. Caution."
+"Obstacle a few steps ahead, Path clear on your left."
+"Obstacle approaching, 3 seconds, move right."
+"Stop, obstacle closing fast."
+"Path is clear."
 ```
 
 ### Haptic Patterns
@@ -82,6 +79,8 @@ When prompted, allow **Camera** access. That's the only permission needed.
 | Pattern | Meaning |
 |---------|---------|
 | Three strong pulses | Danger — object very close |
+| Escalating side pulse | Approaching obstacle on left or right |
+| Two soft taps | Path clear |
 | Single short buzz | General awareness |
 
 ---
@@ -93,19 +92,26 @@ com.echonav/
 │
 ├── data/
 │   ├── model/
-│   │   ├── DetectedObject.kt       ← Domain data class (label, bbox, confidence)
+│   │   ├── DetectedObject.kt       ← Domain data class (label, bbox, confidence, tracking)
+│   │   ├── NavigationCalibration.kt← Offline calibration profile
 │   │   ├── DetectionResult.kt      ← Inference output wrapper
-│   │   └── AppMode.kt              ← Explore / Focus / Silent enum
+│   │   └── AppMode.kt              ← Navigate / Explore / Silent / Ultra Lite enum
+│   │
+│   ├── local/
+│   │   └── CalibrationStore.kt     ← Local-only SharedPreferences calibration
 │   │
 │   └── repository/
 │       └── ObjectDetectorRepository.kt  ← TFLite inference engine
 │
 ├── domain/
 │   └── usecase/
-│       ├── DirectionUseCase.kt          ← left / ahead / right from bbox
-│       ├── DistanceUseCase.kt           ← very close / nearby / ahead from area
+│       ├── DirectionEngine.kt           ← safe-path zones and actions
+│       ├── DistanceUseCase.kt           ← class-aware distance bands
 │       ├── FeedbackFilterUseCase.kt     ← cooldown + change detection
-│       └── BuildAnnouncementUseCase.kt  ← composes natural speech sentence
+│       ├── ObjectTracker.kt             ← offline motion + time-to-collision
+│       ├── GuidanceEngine.kt            ← scene guidance and safe path language
+│       ├── RiskAssessment.kt            ← distance + motion risk scoring
+│       └── BuildAnnouncementUseCase.kt  ← legacy single-object sentence helper
 │
 ├── services/
 │   ├── SpeechService.kt            ← TextToSpeech wrapper
@@ -116,7 +122,7 @@ com.echonav/
 │   │   ├── MainActivity.kt         ← Entry point, permission handling
 │   │   ├── EchoNavScreen.kt        ← Main Composable screen
 │   │   ├── CameraPreviewView.kt    ← CameraX + Composable bridge
-│   │   ├── EchoNavImageAnalyzer.kt ← ImageAnalysis.Analyzer impl
+│   │   ├── EchoNavImageAnalyzer.kt ← retained reference analyzer
 │   │   ├── PermissionScreen.kt     ← Camera permission prompt
 │   │   └── theme/
 │   │       └── EchoNavTheme.kt     ← Dark Material3 theme
@@ -133,19 +139,21 @@ com.echonav/
 ```
 Camera frame
     ↓  (CameraX ImageAnalysis)
-EchoNavImageAnalyzer.analyze()
-    ↓  (Bitmap + rotation)
-EchoNavViewModel.analyzeFrame()
+EchoNavService.processFrame()
+    ↓  (Bitmap + rotation + throttle)
+EchoNavService.runNavigationPipeline()
     ↓  (background coroutine)
-ObjectDetectorRepository.detect()    ← TFLite inference (NNAPI / CPU)
+ObjectDetectorRepository.detect()    ← TFLite inference (CPU)
     ↓  List<DetectedObject>
-DistanceUseCase / DirectionUseCase
-    ↓  distance + direction strings
+TemporalFilter + ObjectTracker
+    ↓  stable objects + motion estimates
+DistanceUseCase / DirectionEngine / RiskAssessment
+    ↓  risk, safe path, time-to-collision
 FeedbackFilterUseCase.shouldAnnounce()
     ↓  (cooldown gate)
-BuildAnnouncementUseCase.execute()
-    ↓  "Person ahead, very close. Caution."
-SpeechService.speak()  +  HapticService.danger()
+GuidanceEngine.generateSceneGuidance()
+    ↓  "Obstacle approaching, 3 seconds, move right."
+SpeechService.speak()  +  HapticService
     ↓
 User hears and feels the feedback
 ```
@@ -154,20 +162,19 @@ User hears and feels the feedback
 
 ## 🧠 ML Model Details
 
-**EfficientDet-Lite0** (quantized INT8)
+**EfficientDet-Lite2** preferred, with local Lite0 fallback
 
 | Property | Value |
 |----------|-------|
-| Size | ~4.4 MB |
+| Size | ~7.2 MB |
 | Input | 320 × 320 RGB |
-| Inference (NNAPI) | ~40–80ms |
 | Inference (CPU 4-thread) | ~80–150ms |
 | Classes | 80 (COCO) |
-| Confidence threshold | 0.45 |
+| Confidence threshold | 0.55 |
 
 The model uses the **TFLite Task Vision** library's `ObjectDetector` — a high-level API that handles preprocessing, inference, and postprocessing internally. No manual tensor manipulation needed.
 
-**NNAPI acceleration** is attempted first. If the device doesn't have a neural processing unit, it falls back transparently to 4-thread CPU inference.
+The app declares no internet permission. Inference, calibration, tracking, speech, and haptics run on the device.
 
 ---
 
@@ -176,12 +183,13 @@ The model uses the **TFLite Task Vision** library's `ObjectDetector` — a high-
 | Optimization | Implementation |
 |-------------|---------------|
 | Drop slow frames | `STRATEGY_KEEP_ONLY_LATEST` in ImageAnalysis |
-| Avoid feedback spam | 2-second cooldown per label |
+| Avoid feedback spam | cooldown per tracked object |
+| React to motion | time-to-collision can break through cooldown |
 | Minimal UI redraws | StateFlow only emits on meaningful change |
 | OLED-friendly | Near-black background (#0A0A0A) |
 | Single analysis thread | `Executors.newSingleThreadExecutor()` |
 
-Expected battery impact: ~8–12% per hour on mid-range hardware with NNAPI enabled.
+Expected battery impact: ~8–12% per hour on mid-range hardware with fresh-frame throttling enabled.
 
 ---
 
@@ -190,19 +198,19 @@ Expected battery impact: ~8–12% per hour on mid-range hardware with NNAPI enab
 ### Change detection confidence
 In `ObjectDetectorRepository.kt`:
 ```kotlin
-private const val MIN_CONFIDENCE = 0.45f  // Lower = more detections, more noise
+private const val MIN_CONFIDENCE = 0.55f  // Lower = more detections, more noise
 ```
 
 ### Change announcement cooldown
 In `FeedbackFilterUseCase.kt`:
 ```kotlin
-private const val COOLDOWN_MS = 2_000L    // Milliseconds between repeats
+private const val COOLDOWN_MS = 4_000L    // Milliseconds between routine repeats
 ```
 
 ### Add more object labels to announce
 In `ObjectDetectorRepository.kt`:
 ```kotlin
-private val ALLOWED_LABELS = setOf(
+private val NAVIGATION_LABELS = setOf(
     "person", "chair", "door",   // existing
     "bicycle", "stairs"           // add any COCO label here
 )
@@ -212,12 +220,13 @@ private val ALLOWED_LABELS = setOf(
 In `DistanceUseCase.kt`:
 ```kotlin
 const val THRESHOLD_VERY_CLOSE = 0.25f   // bbox fills >25% of frame
-const val THRESHOLD_NEARBY     = 0.08f   // bbox fills >8% of frame
+const val THRESHOLD_ONE_STEP   = 0.12f   // bbox fills >12% of frame
+const val THRESHOLD_FEW_STEPS  = 0.04f   // bbox fills >4% of frame
 ```
 
 ### Swap to a different TFLite model
 1. Place the new `.tflite` file in `app/src/main/assets/`
-2. Update `MODEL_FILE` constant in `ObjectDetectorRepository.kt`
+2. Add it to `MODEL_CANDIDATES` in `ObjectDetectorRepository.kt`
 3. Adjust `INPUT_SIZE` if the model uses a different resolution
 
 ---

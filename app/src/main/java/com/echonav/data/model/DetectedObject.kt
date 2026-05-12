@@ -13,7 +13,11 @@ import android.graphics.RectF
 data class DetectedObject(
     val label: String,
     val confidence: Float,
-    val boundingBox: RectF
+    val boundingBox: RectF,
+    val trackId: Int? = null,
+    val approachRatePerSecond: Float = 0f,
+    val timeToCollisionSeconds: Float? = null,
+    val isApproaching: Boolean = false
 ) {
     /**
      * Horizontal center of the bounding box [0.0 – 1.0].

@@ -14,5 +14,6 @@ data class EchoNavUiState(
     val isModelReady: Boolean = false,
     val hasCameraPermission: Boolean = false,
     val hasNotificationPermission: Boolean = true,
+    val calibrationProfile: String = "STANDARD",
     val inferenceTimeMs: Long = 0L
 )

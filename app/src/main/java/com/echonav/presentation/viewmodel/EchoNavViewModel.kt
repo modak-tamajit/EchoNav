@@ -122,6 +122,15 @@ class EchoNavViewModel(application: Application) : AndroidViewModel(application)
         echoNavService?.switchMode()
     }
 
+    fun onDoubleTap() {
+        val service = echoNavService
+        if (service != null) {
+            service.cycleCalibration()
+        } else if (_uiState.value.hasCameraPermission) {
+            ensureServiceBound()
+        }
+    }
+
     fun analyzeFrame(bitmap: Bitmap) {
         bitmap.recycle()
     }

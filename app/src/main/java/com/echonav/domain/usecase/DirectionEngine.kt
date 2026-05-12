@@ -1,6 +1,7 @@
 package com.echonav.domain.usecase
 
 import com.echonav.data.model.DetectedObject
+import com.echonav.data.model.NavigationCalibration
 
 /**
  * Converts object position into user-relative zones and actions.
@@ -19,37 +20,51 @@ class DirectionEngine {
         )
     }
 
-    fun getZone(obj: DetectedObject): Zone {
+    fun getZone(
+        obj: DetectedObject,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT
+    ): Zone {
+        val adjustedCenter = (obj.centerX - calibration.centerOffset).coerceIn(0f, 1f)
         return when {
-            obj.centerX < LEFT_BOUNDARY -> Zone.LEFT
-            obj.centerX > RIGHT_BOUNDARY -> Zone.RIGHT
+            adjustedCenter < LEFT_BOUNDARY -> Zone.LEFT
+            adjustedCenter > RIGHT_BOUNDARY -> Zone.RIGHT
             else -> Zone.CENTER
         }
     }
 
-    fun getPosition(obj: DetectedObject): String {
-        return when (getZone(obj)) {
+    fun getPosition(
+        obj: DetectedObject,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT
+    ): String {
+        return when (getZone(obj, calibration)) {
             Zone.LEFT -> "on your left"
             Zone.CENTER -> "ahead"
             Zone.RIGHT -> "on your right"
         }
     }
 
-    fun getAction(obj: DetectedObject): String {
-        return when (getZone(obj)) {
+    fun getAction(
+        obj: DetectedObject,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT
+    ): String {
+        return when (getZone(obj, calibration)) {
             Zone.LEFT -> "move right"
             Zone.CENTER -> "stop"
             Zone.RIGHT -> "move left"
         }
     }
 
-    fun findSafePath(obstacles: List<DetectedObject>): String? {
+    fun findSafePath(
+        obstacles: List<DetectedObject>,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT
+    ): String? {
         if (obstacles.isEmpty()) return "Path is clear"
 
-        val leftCost = zoneCost(obstacles, Zone.LEFT)
-        val rightCost = zoneCost(obstacles, Zone.RIGHT)
+        val leftCost = zoneCost(obstacles, Zone.LEFT, calibration)
+        val rightCost = zoneCost(obstacles, Zone.RIGHT, calibration)
         val centerBlocked = obstacles.any {
-            getZone(it) == Zone.CENTER && it.normalizedArea > DistanceUseCase.THRESHOLD_FEW_STEPS
+            getZone(it, calibration) == Zone.CENTER &&
+                it.normalizedArea * calibration.sensitivityScale > DistanceUseCase.THRESHOLD_FEW_STEPS
         }
 
         if (!centerBlocked) return "Continue ahead"
@@ -69,12 +84,16 @@ class DirectionEngine {
         }
     }
 
-    private fun zoneCost(obstacles: List<DetectedObject>, zone: Zone): Float =
+    private fun zoneCost(
+        obstacles: List<DetectedObject>,
+        zone: Zone,
+        calibration: NavigationCalibration
+    ): Float =
         obstacles
-            .filter { getZone(it) == zone }
+            .filter { getZone(it, calibration) == zone }
             .sumOf { obstacle ->
                 val hazardWeight = if (obstacle.label in HAZARD_LABELS) 1.6 else 1.0
-                (obstacle.normalizedArea * hazardWeight).toDouble()
+                (obstacle.normalizedArea * hazardWeight * calibration.sensitivityScale).toDouble()
             }
             .toFloat()
 }

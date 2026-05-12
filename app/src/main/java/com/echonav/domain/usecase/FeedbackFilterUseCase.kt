@@ -10,6 +10,7 @@ class FeedbackFilterUseCase {
 
     companion object {
         private const val COOLDOWN_MS = 4_000L
+        private const val APPROACH_COOLDOWN_MS = 1_200L
         private const val FORGET_WINDOW_MS = 10_000L
     }
 
@@ -19,18 +20,24 @@ class FeedbackFilterUseCase {
         val now = System.currentTimeMillis()
         val key = trackingKey(obj)
         val previous = lastSeenMap[key]
+        val category = when {
+            obj.timeToCollisionSeconds != null && obj.timeToCollisionSeconds <= 1.8f -> "critical"
+            obj.isApproaching -> "approaching"
+            else -> distance
+        }
 
         val shouldAnnounce = when {
             previous == null -> true
             now - previous.timestamp > FORGET_WINDOW_MS -> true
-            isMoreUrgent(distance, previous.distanceCategory) -> true
+            isMoreUrgent(category, previous.distanceCategory) -> true
+            obj.isApproaching && now - previous.timestamp >= APPROACH_COOLDOWN_MS -> true
             now - previous.timestamp < COOLDOWN_MS -> false
-            previous.distanceCategory != distance -> true
+            previous.distanceCategory != category -> true
             else -> false
         }
 
         if (shouldAnnounce) {
-            lastSeenMap[key] = LastSeen(timestamp = now, distanceCategory = distance)
+            lastSeenMap[key] = LastSeen(timestamp = now, distanceCategory = category)
         }
         pruneOldEntries(now)
 
@@ -47,6 +54,7 @@ class FeedbackFilterUseCase {
     )
 
     private fun trackingKey(obj: DetectedObject): String {
+        obj.trackId?.let { return "track:$it" }
         val zone = when {
             obj.centerX < 0.38f -> "left"
             obj.centerX > 0.62f -> "right"
@@ -63,6 +71,7 @@ class FeedbackFilterUseCase {
         "1 step away" -> 2
         "2 to 3 steps ahead" -> 1
         "critical" -> 3
+        "approaching" -> 2
         "warning" -> 2
         else -> 0
     }

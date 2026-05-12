@@ -80,13 +80,14 @@ fun EchoNavScreen(viewModel: EchoNavViewModel) {
                 .fillMaxSize()
                 .semantics {
                     contentDescription = if (state.isDetecting)
-                        "Navigation active. Tap to stop. Long press to switch mode."
+                        "Navigation active. Tap to stop. Double tap to change calibration. Long press to switch mode."
                     else
-                        "Navigation paused. Tap to start. Long press to switch mode."
+                        "Navigation paused. Tap to start. Double tap to change calibration. Long press to switch mode."
                 }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap       = { viewModel.onTap() },
+                        onDoubleTap = { viewModel.onDoubleTap() },
                         onLongPress = { viewModel.onLongPress() }
                     )
                 }
@@ -132,6 +133,15 @@ fun EchoNavScreen(viewModel: EchoNavViewModel) {
                 text      = "Mode: ${state.currentMode.name.lowercase().replaceFirstChar { it.uppercase() }}",
                 color     = Color(0xFFB0BEC5), // Cool grey
                 fontSize  = 14.sp,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = "Calibration: ${state.calibrationProfile.lowercase().replaceFirstChar { it.uppercase() }}",
+                color = Color(0xFF90A4AE),
+                fontSize = 12.sp,
                 textAlign = TextAlign.Center
             )
         }

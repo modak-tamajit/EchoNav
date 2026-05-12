@@ -36,13 +36,17 @@ This means:
 ┌─────────────┼───────────────────────────────────────────────────┐
 │  DOMAIN LAYER                                                   │
 │  ┌──────────────────────┐  ┌─────────────────────────────────┐  │
-│  │  DirectionUseCase    │  │  DistanceUseCase                │  │
-│  │  (bbox → direction)  │  │  (bbox area → distance label)   │  │
+│  │  DirectionEngine     │  │  DistanceUseCase                │  │
+│  │  (safe path + zones) │  │  (class-aware distance bands)   │  │
 │  └──────────────────────┘  └─────────────────────────────────┘  │
 │  ┌──────────────────────┐  ┌─────────────────────────────────┐  │
-│  │  FeedbackFilterUseCase│  │  BuildAnnouncementUseCase       │  │
-│  │  (cooldown + change) │  │  (composes speech string)       │  │
+│  │  ObjectTracker       │  │  RiskAssessment + GuidanceEngine│  │
+│  │  (motion + TTC)      │  │  (prioritized scene guidance)   │  │
 │  └──────────────────────┘  └─────────────────────────────────┘  │
+│  ┌──────────────────────┐                                      │
+│  │  FeedbackFilterUseCase│                                      │
+│  │  (cooldown + motion) │                                      │
+│  └──────────────────────┘                                      │
 └─────────────┼───────────────────────────────────────────────────┘
               │
 ┌─────────────┼───────────────────────────────────────────────────┐
@@ -71,13 +75,14 @@ Main Thread                Background (IO)           Analysis Executor
     │                      TTS init                        │
     │                           │                          │
     │                           │◄──────────────────────── │
-    │                           │  analyzeFrame(bitmap)    │
+    │                           │  processFrame(image)     │
     │                           │  (CameraX calls this     │
     │                           │   on analysis executor)  │
     │                           │                          │
     │                     inference()                      │
-    │                     filter()                         │
-    │                     buildAnnouncement()              │
+    │                     temporal filter                  │
+    │                     object tracking + TTC            │
+    │                     guidance generation              │
     │                           │                          │
     │◄──────────────────────────│                          │
     │  _uiState.update()        │                          │
@@ -86,8 +91,8 @@ Main Thread                Background (IO)           Analysis Executor
 ```
 
 Key points:
-- `analyzeFrame()` is called from CameraX's analysis executor (a single background thread).
-- The ViewModel's coroutine scope handles TFLite init on `Dispatchers.IO`.
+- `processFrame()` is called from CameraX's analysis executor (a single background thread).
+- `EchoNavService` handles TFLite and TTS init on `Dispatchers.IO`.
 - UI state updates via `_uiState.update {}` — thread-safe because `MutableStateFlow` uses atomic CAS.
 - `SpeechService.speak()` and `HapticService` are thread-safe (Android TTS handles its own queue).
 
@@ -100,25 +105,28 @@ The filter is the most critical piece for usability. Here's how it decides:
 ```
 shouldAnnounce(obj, distance)
         │
-        ├── label NOT in lastSeenMap?
-        │         └── YES → ANNOUNCE + record (label, now, distance)
+        ├── track/key NOT in lastSeenMap?
+        │         └── YES → ANNOUNCE + record (track/key, now, category)
         │
-        ├── now - lastSeen.timestamp < COOLDOWN_MS (2s)?
+        ├── category is more urgent than previous?
+        │         └── YES → ANNOUNCE
+        │
+        ├── object is approaching and APPROACH_COOLDOWN_MS elapsed?
+        │         └── YES → ANNOUNCE
+        │
+        ├── now - lastSeen.timestamp < COOLDOWN_MS (4s)?
         │         └── YES → SUPPRESS
         │
-        ├── lastSeen.distanceCategory != distance?
-        │         └── YES → ANNOUNCE (object is approaching/receding)
-        │
-        ├── now - lastSeen.timestamp > FORGET_WINDOW_MS (8s)?
+        ├── now - lastSeen.timestamp > FORGET_WINDOW_MS (10s)?
         │         └── YES → ANNOUNCE (object reappeared after absence)
         │
         └── else → SUPPRESS
 ```
 
-Why distance-change triggers re-announcement even within cooldown:
-- A person standing still 2 meters away is "nearby" — announce once, then silence.
-- If they walk toward you, the bounding box grows → distance changes to "very close" → re-announce immediately.
-- This is the key safety mechanism: approaching hazards always speak, even at high frequency.
+Why motion breaks through cooldown:
+- A stable object a few steps ahead is announced once, then suppressed.
+- If its bounding box grows quickly, `ObjectTracker` estimates approach rate and time to collision.
+- Approaching hazards are allowed to speak sooner than routine scene updates.
 
 ---
 
@@ -130,13 +138,14 @@ We use **bounding box area as a depth proxy**. This is a monocular depth heurist
 Normalized area = bbox.width × bbox.height   (both in [0..1] range)
 
 area > 0.25  →  "very close"    (~0.5–1.0m for a person)
-area > 0.08  →  "nearby"        (~1.0–2.5m for a person)
-area ≤ 0.08  →  "ahead"         (> 2.5m)
+area > 0.12  →  "1 step away"
+area > 0.04  →  "2 to 3 steps ahead"
+area ≤ 0.04  →  "far ahead"
 ```
 
 **Limitations:**
-- Works poorly for objects of vastly different real-world sizes (a bicycle vs. a bus both trigger "very close" at different actual distances).
-- Calibrated for person-sized objects at walking speeds.
+- Class-aware area weights reduce, but do not eliminate, size differences between people, furniture, vehicles, and small objects.
+- Calibration profiles tune sensitivity and walking-speed assumptions locally.
 - Does NOT account for camera focal length variation — consistent on a fixed device.
 
 **Future improvement:** Use Android Depth API (Pixel 4+) or ARCore depth mesh for metric depth estimates.
@@ -185,18 +194,19 @@ Modes are expressed as a cyclic enum:
 
 ```kotlin
 enum class AppMode {
-    EXPLORE, FOCUS, SILENT;
+    NAVIGATE, EXPLORE, SILENT, ULTRA_LITE;
     fun next(): AppMode = ...
 }
 ```
 
-This means adding a new mode in future is a one-line change to `next()`. The ViewModel selects object candidates based on mode:
+This means adding a new mode in future is a one-line change to `next()`. The service changes camera and feedback behavior by mode:
 
 ```kotlin
-val candidates = when (mode) {
-    EXPLORE → all detected objects
-    FOCUS   → only the single largest (closest) object
-    SILENT  → empty list (no voice), but haptic still fires for danger
+when (mode) {
+    NAVIGATE   → voice + haptic walking guidance
+    EXPLORE    → guidance with object labels
+    SILENT     → haptic-only warnings
+    ULTRA_LITE → lower resolution and slower cadence
 }
 ```
 

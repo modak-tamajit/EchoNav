@@ -3,11 +3,11 @@
 # EchoNav — TFLite Model + Labels Download Script
 # ============================================================
 # Run this once before building the app.
-# It downloads EfficientDet-Lite0 and COCO labels into assets/.
+# It downloads EfficientDet-Lite2 and COCO labels into assets/.
 #
-# EfficientDet-Lite0:
-#   - 4.4MB quantized model
-#   - ~50ms on mid-range Android (with NNAPI)
+# EfficientDet-Lite2:
+#   - higher-accuracy bundled offline model
+#   - runs fully on device with TensorFlow Lite
 #   - COCO dataset: 80 object classes
 #   - Input: 320×320 RGB
 # ============================================================
@@ -25,7 +25,7 @@ mkdir -p "$ASSETS_DIR"
 MODEL_URL="https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/object_detection/android/lite-model_efficientdet_lite2_detection_metadata_1.tflite"
 MODEL_ALT_URL="https://tfhub.dev/tensorflow/lite-model/efficientdet/lite2/detection/metadata/1?lite-format=tflite"
 
-echo "⬇️  Downloading EfficientDet-Lite0..."
+echo "⬇️  Downloading EfficientDet-Lite2..."
 if command -v curl &> /dev/null; then
     curl -L "$MODEL_URL" -o "$ASSETS_DIR/$MODEL_FILE" || \
     curl -L "$MODEL_ALT_URL" -o "$ASSETS_DIR/$MODEL_FILE"

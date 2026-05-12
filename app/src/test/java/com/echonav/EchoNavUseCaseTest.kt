@@ -2,16 +2,21 @@ package com.echonav
 
 import android.graphics.RectF
 import com.echonav.data.model.AppMode
+import com.echonav.data.model.CalibrationProfile
 import com.echonav.data.model.DetectedObject
+import com.echonav.data.model.NavigationCalibration
 import com.echonav.domain.usecase.BuildAnnouncementUseCase
 import com.echonav.domain.usecase.DirectionEngine
 import com.echonav.domain.usecase.DirectionUseCase
 import com.echonav.domain.usecase.DistanceUseCase
 import com.echonav.domain.usecase.FeedbackFilterUseCase
+import com.echonav.domain.usecase.GuidanceEngine
+import com.echonav.domain.usecase.ObjectTracker
 import com.echonav.domain.usecase.PriorityFilter
 import com.echonav.domain.usecase.RiskAssessment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -43,6 +48,7 @@ class EchoNavUseCaseTest {
     private val buildAnnouncement = BuildAnnouncementUseCase(directionUseCase, distanceUseCase)
     private val directionEngine = DirectionEngine()
     private val riskAssessment = RiskAssessment(distanceUseCase, directionEngine)
+    private val guidanceEngine = GuidanceEngine(directionEngine, distanceUseCase, riskAssessment)
     private val priorityFilter = PriorityFilter()
 
     private lateinit var feedbackFilter: FeedbackFilterUseCase
@@ -86,6 +92,15 @@ class EchoNavUseCaseTest {
     fun `distance - small bbox is far ahead`() {
         val obj = makeObject("door", cx = 0.5f, width = 0.1f, height = 0.1f)
         assertEquals("far ahead", distanceUseCase.execute(obj))
+    }
+
+    @Test
+    fun `distance - conservative calibration warns earlier`() {
+        val obj = makeObject("person", cx = 0.5f, width = 0.32f, height = 0.32f)
+        val conservative = NavigationCalibration.forProfile(CalibrationProfile.CONSERVATIVE)
+
+        assertEquals(DistanceUseCase.DistanceBand.FEW_STEPS, distanceUseCase.estimate(obj))
+        assertEquals(DistanceUseCase.DistanceBand.ONE_STEP, distanceUseCase.estimate(obj, conservative))
     }
 
     @Test
@@ -145,6 +160,16 @@ class EchoNavUseCaseTest {
     }
 
     @Test
+    fun `filter - approaching obstacle breaks through cooldown`() {
+        val obj = makeObject("person", cx = 0.5f).copy(trackId = 7)
+        val approaching = obj.copy(isApproaching = true, timeToCollisionSeconds = 4f)
+
+        feedbackFilter.shouldAnnounce(obj, "2 to 3 steps ahead")
+
+        assertTrue(feedbackFilter.shouldAnnounce(approaching, "2 to 3 steps ahead"))
+    }
+
+    @Test
     fun `announcement - very close person ahead includes caution`() {
         val obj = makeObject("person", cx = 0.5f, width = 0.6f, height = 0.6f)
         val result = buildAnnouncement.execute(obj)
@@ -179,9 +204,24 @@ class EchoNavUseCaseTest {
     }
 
     @Test
+    fun `calibration profile cycle follows expected order`() {
+        assertEquals(CalibrationProfile.STANDARD, CalibrationProfile.CONSERVATIVE.next())
+        assertEquals(CalibrationProfile.COMPACT, CalibrationProfile.STANDARD.next())
+        assertEquals(CalibrationProfile.CONSERVATIVE, CalibrationProfile.COMPACT.next())
+    }
+
+    @Test
     fun `risk assessment - one step center is critical`() {
         val obj = makeObject("chair", cx = 0.5f, width = 0.36f, height = 0.36f)
         assertEquals(RiskAssessment.RiskLevel.CRITICAL, riskAssessment.assess(obj).level)
+    }
+
+    @Test
+    fun `risk assessment - approaching center object is warning before close range`() {
+        val obj = makeObject("person", cx = 0.5f, width = 0.16f, height = 0.16f)
+            .copy(isApproaching = true, timeToCollisionSeconds = 4f)
+
+        assertEquals(RiskAssessment.RiskLevel.WARNING, riskAssessment.assess(obj).level)
     }
 
     @Test
@@ -192,6 +232,63 @@ class EchoNavUseCaseTest {
         val result = priorityFilter.filter(listOf(farSidePerson, closeCenterChair))
 
         assertEquals("chair", result.first().label)
+    }
+
+    @Test
+    fun `guidance - approaching obstacle announces collision timing`() {
+        val obj = makeObject("person", cx = 0.5f, width = 0.16f, height = 0.16f)
+            .copy(isApproaching = true, timeToCollisionSeconds = 3.2f)
+
+        val guidance = guidanceEngine.generateSceneGuidance(listOf(obj), AppMode.NAVIGATE)
+
+        assertEquals(RiskAssessment.RiskLevel.WARNING, guidance.riskLevel)
+        assertTrue(guidance.message.contains("Obstacle approaching"))
+        assertTrue(guidance.message.contains("3 seconds"))
+    }
+
+    @Test
+    fun `tracker - growing object keeps id and estimates time to collision`() {
+        val tracker = ObjectTracker(distanceUseCase)
+        val first = tracker.track(
+            detections = listOf(makeObject("person", cx = 0.5f, width = 0.2f, height = 0.2f)),
+            timestampMs = 1_000L,
+            calibration = NavigationCalibration.DEFAULT
+        ).first()
+
+        val second = tracker.track(
+            detections = listOf(makeObject("person", cx = 0.5f, width = 0.3f, height = 0.3f)),
+            timestampMs = 2_000L,
+            calibration = NavigationCalibration.DEFAULT
+        ).first()
+
+        assertEquals(first.trackId, second.trackId)
+        assertTrue(second.approachRatePerSecond > 0f)
+        assertTrue(second.isApproaching)
+        assertTrue(second.timeToCollisionSeconds != null && second.timeToCollisionSeconds!! <= 4.5f)
+    }
+
+    @Test
+    fun `tracker - same frame detections get distinct track ids`() {
+        val tracker = ObjectTracker(distanceUseCase)
+
+        val tracked = tracker.track(
+            detections = listOf(
+                makeObject("person", cx = 0.25f),
+                makeObject("person", cx = 0.75f)
+            ),
+            timestampMs = 1_000L,
+            calibration = NavigationCalibration.DEFAULT
+        )
+
+        assertNotEquals(tracked[0].trackId, tracked[1].trackId)
+    }
+
+    @Test
+    fun `direction - calibration center offset shifts corridor`() {
+        val obj = makeObject("person", cx = 0.5f)
+        val calibration = NavigationCalibration(centerOffset = 0.15f)
+
+        assertEquals(DirectionEngine.Zone.LEFT, directionEngine.getZone(obj, calibration))
     }
 
     @Test

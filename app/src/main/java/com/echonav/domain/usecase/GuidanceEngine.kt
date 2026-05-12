@@ -2,6 +2,7 @@ package com.echonav.domain.usecase
 
 import com.echonav.data.model.AppMode
 import com.echonav.data.model.DetectedObject
+import com.echonav.data.model.NavigationCalibration
 
 /**
  * Produces one actionable guidance message for the current scene.
@@ -14,23 +15,25 @@ class GuidanceEngine(
 
     fun generateSceneGuidance(
         obstacles: List<DetectedObject>,
-        mode: AppMode
+        mode: AppMode,
+        calibration: NavigationCalibration = NavigationCalibration.DEFAULT,
+        sceneObjects: List<DetectedObject> = obstacles
     ): NavigationGuidance {
         if (obstacles.isEmpty()) {
             return NavigationGuidance(
-                message = "Path is clear",
+                message = directionEngine.findSafePath(sceneObjects, calibration) ?: "Path is clear",
                 riskLevel = RiskAssessment.RiskLevel.SAFE,
                 isCritical = false
             )
         }
 
-        val risks = riskAssessment.assessAll(obstacles)
+        val risks = riskAssessment.assessAll(obstacles, calibration)
         val topRisk = risks.first()
 
         val message = when (topRisk.level) {
-            RiskAssessment.RiskLevel.CRITICAL -> buildCriticalGuidance(topRisk, mode)
-            RiskAssessment.RiskLevel.WARNING -> buildWarningGuidance(topRisk, risks, mode)
-            RiskAssessment.RiskLevel.SAFE -> buildSafeGuidance(risks)
+            RiskAssessment.RiskLevel.CRITICAL -> buildCriticalGuidance(topRisk, mode, calibration)
+            RiskAssessment.RiskLevel.WARNING -> buildWarningGuidance(topRisk, sceneObjects, mode, calibration)
+            RiskAssessment.RiskLevel.SAFE -> buildSafeGuidance(sceneObjects, calibration)
         }
 
         return NavigationGuidance(
@@ -42,13 +45,18 @@ class GuidanceEngine(
 
     private fun buildCriticalGuidance(
         risk: RiskAssessment.RiskResult,
-        mode: AppMode
+        mode: AppMode,
+        calibration: NavigationCalibration
     ): String {
-        val zone = directionEngine.getZone(risk.obj)
+        val zone = directionEngine.getZone(risk.obj, calibration)
         return buildString {
             if (zone == DirectionEngine.Zone.CENTER) append("Stop") else append("Caution")
-            append(", obstacle very close")
-            if (zone != DirectionEngine.Zone.CENTER) append(", ${directionEngine.getAction(risk.obj)}")
+            if (risk.obj.timeToCollisionSeconds != null && risk.obj.timeToCollisionSeconds <= 1.8f) {
+                append(", obstacle closing fast")
+            } else {
+                append(", obstacle very close")
+            }
+            if (zone != DirectionEngine.Zone.CENTER) append(", ${directionEngine.getAction(risk.obj, calibration)}")
             if (mode == AppMode.EXPLORE) append(" (${mapLabel(risk.obj.label)})")
             append(".")
         }
@@ -56,15 +64,23 @@ class GuidanceEngine(
 
     private fun buildWarningGuidance(
         topRisk: RiskAssessment.RiskResult,
-        allRisks: List<RiskAssessment.RiskResult>,
-        mode: AppMode
+        sceneObjects: List<DetectedObject>,
+        mode: AppMode,
+        calibration: NavigationCalibration
     ): String {
-        val zone = directionEngine.getZone(topRisk.obj)
-        val safePath = directionEngine.findSafePath(allRisks.map { it.obj })
+        val zone = directionEngine.getZone(topRisk.obj, calibration)
+        val safePath = directionEngine.findSafePath(sceneObjects, calibration)
         return buildString {
-            append("Obstacle ")
-            append(distanceToNatural(topRisk.distance))
-            if (zone != DirectionEngine.Zone.CENTER) append(" ${directionEngine.getPosition(topRisk.obj)}")
+            if (topRisk.obj.isApproaching) {
+                append("Obstacle approaching")
+                topRisk.obj.timeToCollisionSeconds?.let { seconds ->
+                    append(", ${seconds.toInt().coerceAtLeast(1)} seconds")
+                }
+            } else {
+                append("Obstacle ")
+                append(distanceToNatural(topRisk.distance))
+            }
+            if (zone != DirectionEngine.Zone.CENTER) append(" ${directionEngine.getPosition(topRisk.obj, calibration)}")
             if (zone == DirectionEngine.Zone.CENTER && safePath != null) append(", $safePath")
             else if (zone == DirectionEngine.Zone.CENTER) append(", slow down")
             if (mode == AppMode.EXPLORE) append(" (${mapLabel(topRisk.obj.label)})")
@@ -72,8 +88,10 @@ class GuidanceEngine(
         }
     }
 
-    private fun buildSafeGuidance(allRisks: List<RiskAssessment.RiskResult>): String =
-        directionEngine.findSafePath(allRisks.map { it.obj }) ?: "Slow down, obstacles all around"
+    private fun buildSafeGuidance(
+        sceneObjects: List<DetectedObject>,
+        calibration: NavigationCalibration
+    ): String = directionEngine.findSafePath(sceneObjects, calibration) ?: "Slow down, obstacles all around"
 
     private fun distanceToNatural(distance: String): String = when (distance) {
         "very close" -> "very close"

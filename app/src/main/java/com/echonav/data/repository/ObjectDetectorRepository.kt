@@ -16,19 +16,22 @@ import org.tensorflow.lite.task.vision.detector.ObjectDetector
 /**
  * Data-layer wrapper around TensorFlow Lite Task Vision's ObjectDetector.
  *
- * Model: EfficientDet Lite0 INT8, 320x320 input, bundled in assets/.
+ * Model: EfficientDet Lite2 preferred, Lite0 fallback, 320x320 input, bundled in assets/.
  */
 class ObjectDetectorRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "ObjectDetectorRepo"
-        private const val MODEL_FILE = "efficientdet_lite0.tflite"
+        private val MODEL_CANDIDATES = listOf(
+            "efficientdet_lite2.tflite",
+            "efficientdet_lite0.tflite"
+        )
 
-        private val ALLOWED_LABELS = setOf(
-            "person", "chair", "door", "couch", "sofa",
-            "bed", "toilet", "sink", "table", "dining table",
+        private val NAVIGATION_LABELS = setOf(
+            "person", "chair", "door", "couch",
+            "bed", "toilet", "sink", "table",
             "car", "bicycle", "motorcycle", "bus", "truck",
-            "bottle", "cup", "obstacle", "wall", "stairs", "step"
+            "bottle", "cup", "obstacle", "wall", "stairs"
         )
 
         private const val MIN_CONFIDENCE = 0.55f
@@ -59,12 +62,13 @@ class ObjectDetectorRepository(private val context: Context) {
                 )
                 .build()
 
-            objectDetector = ObjectDetector.createFromFileAndOptions(context, MODEL_FILE, options)
+            val modelFile = selectBundledModel()
+            objectDetector = ObjectDetector.createFromFileAndOptions(context, modelFile, options)
             reusableTensorImage = TensorImage()
 
             Log.i(
                 TAG,
-                "ObjectDetector ready (EfficientDet Lite0 INT8 ${INPUT_SIZE}x$INPUT_SIZE, confidence >= $MIN_CONFIDENCE)"
+                "ObjectDetector ready ($modelFile, ${INPUT_SIZE}x$INPUT_SIZE, confidence >= $MIN_CONFIDENCE)"
             )
             true
         } catch (e: Exception) {
@@ -94,7 +98,8 @@ class ObjectDetectorRepository(private val context: Context) {
             val category = detection.categories.maxByOrNull { it.score } ?: return@mapNotNull null
             val label = category.label.lowercase().trim()
 
-            if (ALLOWED_LABELS.none { label.contains(it) }) return@mapNotNull null
+            val formattedLabel = formatLabel(label)
+            if (formattedLabel !in NAVIGATION_LABELS) return@mapNotNull null
 
             val box = detection.boundingBox
             val normalizedBox = RectF(
@@ -108,7 +113,7 @@ class ObjectDetectorRepository(private val context: Context) {
             if (area < MIN_BOX_AREA) return@mapNotNull null
 
             DetectedObject(
-                label = formatLabel(label),
+                label = formattedLabel,
                 confidence = category.score,
                 boundingBox = normalizedBox
             )
@@ -136,6 +141,13 @@ class ObjectDetectorRepository(private val context: Context) {
         raw.contains("cup") -> "cup"
         else -> raw
     }
+
+    private fun selectBundledModel(): String =
+        MODEL_CANDIDATES.firstOrNull { model ->
+            runCatching {
+                context.assets.open(model).use { true }
+            }.getOrDefault(false)
+        } ?: MODEL_CANDIDATES.last()
 
     fun close() {
         objectDetector?.close()
